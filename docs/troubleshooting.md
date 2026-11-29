@@ -87,6 +87,8 @@ open an issue.
 | 400 `auth_proxy_bad_headers` | An identity header arrived more than once, or the email header is not one address. The proxy appends to the client's headers instead of replacing them; `auth_proxy_rejected` in the log names the header. |
 | 403 `password_login_disabled` | `authProxy.passwordLogin: false`. [Break-glass](auth-proxy.md#password-login-and-break-glass). |
 | A membership given in the UI disappears | Groups are authoritative for member and admin; map a group instead. Owner is left alone. |
+| Everyone who logs in loses their organizations or gets 403 | The proxy stopped sending the groups header, or sends other group names (renamed claim, dropped scope). Fix the proxy; the next login restores the memberships and reactivates the accounts. [Details](auth-proxy.md#when-the-proxy-stops-sending-groups). |
+| A pod of the release gets an answer from `<release>-router:8080` | The network plugin does not enforce NetworkPolicy, and every pod can log in as anyone. Do not enable `authProxy` on that cluster ([check](auth-proxy.md#trust-model)). |
 | `web` does not start: `ConfigError` | The login is enabled and misconfigured (empty secret, a header name used twice), or the overlay does not match the PostHog image. It refuses to start instead of serving without the login. |
 | A pod of the release gets a timeout from `<release>-router:8080` | With `networkPolicy.enabled` the app listener accepts `appIngressFrom` only. In-cluster clients belong on the ingest listener (`:8081`). |
 

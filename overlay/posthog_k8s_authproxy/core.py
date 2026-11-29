@@ -26,7 +26,9 @@ MIN_SECRET_LENGTH = 32
 # PostHog's own ways into an account, as routed at the pinned upstream commit. DRF also serves its
 # routes with a format suffix (/api/login.json). /login is the page itself; below it are the social
 # and partner logins. /complete/<backend>/ is the social login callback, while the github-link and
-# slack-link callbacks under it connect an integration to a logged-in user.
+# slack-link callbacks under it connect an integration to a logged-in user. /admin/login/ is the
+# Django admin's password form, routed only with ADMIN_PORTAL_ENABLED; /admin/login/user/<id>/ is
+# loginas, which needs a logged-in staff user and stays open.
 _PASSWORD_PATHS = (
     re.compile(r"^/api/login([/.]|$)"),
     re.compile(r"^/api/signup([/.]|$)"),
@@ -39,6 +41,7 @@ _PASSWORD_PATHS = (
     re.compile(r"^/agentic/login([/.]|$)"),
     re.compile(r"^/login/[^/]"),
     re.compile(r"^/complete/(?!github-link/?$|slack-link(/|$))[^/]+/?$"),
+    re.compile(r"^/admin/login/?$"),
 )
 
 
@@ -283,5 +286,5 @@ def plan(current: Mapping[str, str], desired: Mapping[str, str]) -> Plan:
 
 
 def is_password_path(path: str) -> bool:
-    """Login, signup, invite acceptance, password reset, email verification, passkey, social and partner login."""
+    """Login, signup, invite acceptance, password reset, email verification, passkey, social, partner and Django admin login."""
     return any(p.match(path) for p in _PASSWORD_PATHS)

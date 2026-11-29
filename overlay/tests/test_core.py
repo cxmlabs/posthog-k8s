@@ -294,6 +294,8 @@ class TestPasswordPaths:
             "/login/github/",
             "/login/vercel/continue",
             "/complete/github/",
+            "/admin/login/",
+            "/admin/login",
         ],
     )
     def test_ways_in_are_password_paths(self, path):
@@ -319,6 +321,9 @@ class TestPasswordPaths:
             "/complete/github-link/",
             "/complete/slack-link/",
             "/complete/slack-link/start/",
+            "/admin/",
+            "/admin/logout/",
+            "/admin/login/user/0190aaaa-0000-0000-0000-000000000001/",
             "/_health",
             "/static/app.js",
         ],
