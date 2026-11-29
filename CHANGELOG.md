@@ -17,8 +17,15 @@ chart data was generated from.
   published for the chart's appVersion; `authProxy.enabled` then needs your own build. The image
   tag names the PostHog commit and a hash of the module, the build refuses a base that is not
   pinned by digest, and the module is root-owned and read-only in the image.
+- `.github/workflows/overlay.yml` builds the overlay on every pull request that touches it, for
+  linux/amd64 and linux/arm64 on native runners, and publishes it from `main` as
+  `ghcr.io/enricofranke/posthog-k8s/posthog-web:<make overlay-tag>`, signed with cosign
+  (keyless); the job summary prints the `authProxy.image` pin.
 - `authProxy.passwordLogin: false` turns off PostHog's own ways in (login, signup, invite
-  acceptance, password reset, email verification, passkey, social and partner login).
+  acceptance, password reset, email verification, passkey, social, partner and Django admin login).
+- docs/auth-proxy.md: how to check that the cluster enforces the NetworkPolicy (without it every
+  pod that reaches the app listener can log in as anyone), what happens when the proxy stops
+  sending groups and how to recover, MFA belongs in the identity provider.
 - The router's app listener adds `X-Posthog-K8s-Auth-Proxy` with a shared secret to what it
   forwards to `web`, replacing any copy the client sent, so that `web` can tell proxy traffic from
   requests other pods send to it directly. `web` ignores the identity headers without it, answers

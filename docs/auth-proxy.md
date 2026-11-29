@@ -52,7 +52,21 @@ networkPolicy:
   if they show up again, and an organization created later is joined through `"*"` at the next
   login.
 - PostHog treats these sessions like its other single sign-on logins: it does not ask for its own
-  two-factor code. A second factor is the proxy's job.
+  two-factor code. A second factor is the proxy's job: enforce MFA in the identity provider.
+
+### When the proxy stops sending groups
+
+Because groups are authoritative, a proxy that suddenly sends no groups, or sends them under other
+names (a renamed claim, a dropped scope, a new application in the identity provider), takes every
+member and admin membership away from each user at their next request through it, and deactivates
+users left without an organization. Owners keep what they own. Nothing else is deleted, so there
+is nothing to restore: fix the proxy, and each user's next login re-adds the memberships their
+groups map and reactivates the account.
+
+After changing the proxy or the identity provider, log in with one account that is not an owner
+first and look at `kubectl -n <namespace> logs deploy/<release>-web | grep auth_proxy`:
+`auth_proxy_memberships_changed` with organizations under `removed`, `auth_proxy_denied` or
+`auth_proxy_user_active_changed ... is_active=False` mean the groups did not arrive as mapped.
 
 ### Password login and break-glass
 
@@ -60,8 +74,9 @@ With the default `authProxy.passwordLogin: true`, PostHog's own ways in keep wor
 proxy: on a request without an email header (a route your proxy lets through unauthenticated, an
 API client with a personal API key) nothing changes. `passwordLogin: false` makes the proxy the
 only way in. `web` then answers 403 on password and passkey login, signup, invite acceptance,
-password reset, email verification and the social and partner logins. Personal API keys keep
-working; they are not a login.
+password reset, email verification, the social and partner logins and the Django admin login
+(`/admin/login/`, routed only with `ADMIN_PORTAL_ENABLED`). Personal API keys keep working; they
+are not a login.
 
 Nobody gets in while the proxy or the identity provider is down. To get in anyway:
 
@@ -84,6 +99,17 @@ and pinned by digest like the other images. Only `web` runs it, and only with
 `authProxy.enabled`. The tag names both inputs: the PostHog commit and a hash of
 `overlay/Dockerfile` and the module (`make overlay-tag`). CI fails when `authProxy.image` carries
 another tag, so a pinned image cannot outlive an upstream bump or a change to the login.
+
+`.github/workflows/overlay.yml` builds it on every pull request that touches `overlay/` or the
+upstream pin, for each platform of the PostHog image (linux/amd64 and linux/arm64), and publishes
+it from `main`: pushed by GitHub Actions, signed with cosign (keyless), its pin printed in the job
+summary. To check an image before you run it:
+
+```
+cosign verify ghcr.io/enricofranke/posthog-k8s/posthog-web@sha256:<digest> \
+  --certificate-identity https://github.com/enricofranke/posthog-k8s/.github/workflows/overlay.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
 
 The image adds the module and appends one hook to `posthog/settings/__init__.py`, which does
 nothing unless `AUTH_PROXY_ENABLED` is set. Nothing of PostHog is replaced, and nothing under
@@ -115,6 +141,22 @@ things together make the headers trustworthy:
    `networkPolicy.appIngressFrom` and nobody else, the release's own pods included. The chart
    refuses to render `authProxy.enabled: true` without `networkPolicy.enabled: true` and a
    non-empty `appIngressFrom`.
+
+   **The cluster has to enforce the policy.** The chart can only check that it is rendered. On a
+   network plugin without NetworkPolicy support (plain flannel, for example) every pod that
+   reaches `<release>-router:8080` can log in as anyone, admins included. Check it from a pod that
+   carries the release's labels but is not in `appIngressFrom`:
+
+   ```
+   kubectl -n <namespace> run netpol-check --rm -i --restart=Never --image=curlimages/curl:8.11.1 \
+     --labels app.kubernetes.io/name=posthog,app.kubernetes.io/instance=<release> -- \
+     sh -c 'curl -sS -m 5 -o /dev/null -w "ingest %{http_code}\n" http://<release>-router:8081/_router/healthz;
+            curl -sS -m 5 -o /dev/null -w "app %{http_code}\n" http://<release>-router:8080/'
+   ```
+
+   The ingest line has to show `200`. The app line has to show `000` next to a curl error (a
+   timeout, or a refused connection on plugins that reject). Any HTTP status on the app line means
+   the policy is not enforced: do not enable the login on that cluster.
 2. **Only the `app` listener knows the shared secret.** The router adds
    `X-Posthog-K8s-Auth-Proxy: <AUTH_PROXY_SECRET>` to what the `app` listener forwards to `web`,
    replacing any copy the client sent. The login backend honours the identity headers only on

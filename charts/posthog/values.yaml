@@ -339,11 +339,14 @@ authProxy:
   # -- Log in the user the proxy asserts. `web` then runs the overlay image (`authProxy.image`), and
   # the router's app listener marks what it forwards to `web` with the shared secret. Needs
   # `networkPolicy.enabled` and a non-empty `networkPolicy.appIngressFrom`; rendering fails otherwise.
+  # The cluster's network plugin has to enforce NetworkPolicy, or every pod that reaches the app
+  # listener can log in as anyone (docs/auth-proxy.md#trust-model has a check).
   enabled: false
   # -- Overlay image for `web`: PostHog's image at the chart's appVersion plus the login module
-  # (overlay/). Written by the release process as repository:<make overlay-tag>@sha256:...; empty while no image is
-  # published for this appVersion, and rendering then fails with `enabled: true`. Set it to your
-  # own build (`make overlay-build`) to use one; a tag without a digest follows the tag.
+  # (overlay/), built and signed by .github/workflows/overlay.yml and pinned here as
+  # repository:<make overlay-tag>@sha256:...; empty while no image is published for this
+  # appVersion, and rendering then fails with `enabled: true`. Set it to your own build
+  # (`make overlay-build`) to use one; a tag without a digest follows the tag.
   image: ""
   # -- Header with the proxy's name for the user. Only the display name of a newly created account;
   # it never selects or changes one.
@@ -362,8 +365,8 @@ authProxy:
   # Example: {platform-admins: {organizations: ["*"], level: admin}, acme-developers: {organizations: [acme], level: member}}
   groups: {}
   # -- Keep PostHog's own ways in next to the proxy login: password and passkey login, signup,
-  # invite acceptance, password reset, email verification and social login. `false` answers them
-  # with 403; docs/auth-proxy.md has the break-glass path.
+  # invite acceptance, password reset, email verification, social login and the Django admin login.
+  # `false` answers them with 403; docs/auth-proxy.md has the break-glass path.
   passwordLogin: true
 
 # Per-service overrides keyed by upstream service name (see upstream.yaml). Every service accepts:

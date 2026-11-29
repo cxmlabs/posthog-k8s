@@ -1,0 +1,234 @@
+name: Overlay image
+
+# The web overlay of the trusted-header login (overlay/, docs/auth-proxy.md), built on the PostHog
+# image pinned in upstream.yaml for every platform that image has, each on a native runner.
+# Pull requests only build. Pushes to main and manual runs push
+# ghcr.io/<owner>/posthog-k8s/posthog-web:<make overlay-tag>, sign it with cosign (keyless) and
+# print the authProxy.image line to pin in the job summary. The tag names its inputs (upstream
+# commit, hash of overlay/), so a tag that is already published is left alone unless a manual run
+# asks for a rebuild.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - overlay/**
+      - charts/posthog/upstream.lock
+      - charts/posthog/upstream.yaml
+      - Makefile
+      - .github/workflows/overlay.yml
+  pull_request:
+    paths:
+      - overlay/**
+      - charts/posthog/upstream.lock
+      - charts/posthog/upstream.yaml
+      - Makefile
+      - .github/workflows/overlay.yml
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Build and push the tag again although it is already published
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: overlay-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}/posthog-web
+
+jobs:
+  plan:
+    name: Tag, base image and platforms
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      base: ${{ steps.plan.outputs.base }}
+      source-hash: ${{ steps.plan.outputs.source-hash }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REBUILD: ${{ inputs.rebuild }}
+        run: |
+          set -euo pipefail
+          base=$(make -s overlay-base)
+          tag=$(make -s overlay-tag)
+          hash=$(python3 overlay/source_hash.py)
+          case "$base" in *@sha256:*) ;; *) echo "overlay-base ($base) is not pinned by digest"; exit 1 ;; esac
+          # One build per linux platform of the base image; a platform without a native runner here
+          # fails the run instead of being left out.
+          matrix=$(docker buildx imagetools inspect --raw "$base" | jq -c '
+            [.manifests[] | select(.platform.os == "linux") | .platform.architecture] | unique
+            | map({arch: ., platform: ("linux/" + .),
+                   runner: ({"amd64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}[.] // error("no runner for linux/" + .))})')
+          build=true publish=false
+          if [ "$EVENT" != pull_request ]; then
+            publish=true
+            if [ "$REBUILD" != true ] && existing=$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' 2>/dev/null | jq -r .digest); then
+              build=false publish=false
+              {
+                echo "### $IMAGE:$tag is already published"
+                echo
+                echo '```yaml'
+                echo "authProxy:"
+                echo "  image: $IMAGE:$tag@$existing"
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          {
+            echo "base=$base"
+            echo "tag=$tag"
+            echo "source-hash=$hash"
+            echo "matrix=$matrix"
+            echo "build=$build"
+            echo "publish=$publish"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    # packages: write only lets the push-by-digest below happen on main and manual runs; pull
+    # requests from forks get a read-only token whatever this says.
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space (the base image is over 2 GB compressed)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: needs.plan.outputs.publish == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build${{ needs.plan.outputs.publish == 'true' && ' and push by digest' || '' }}
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: overlay
+          platforms: ${{ matrix.platform }}
+          build-args: |
+            POSTHOG_IMAGE=${{ needs.plan.outputs.base }}
+            SOURCE_HASH=${{ needs.plan.outputs.source-hash }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=posthog-web
+            org.opencontainers.image.description=PostHog web with the posthog-k8s trusted-header login (docs/auth-proxy.md)
+          outputs: ${{ needs.plan.outputs.publish == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) || 'type=cacheonly' }}
+      - name: Keep the digest for the publish job
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+      - if: needs.plan.outputs.publish == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Tag, sign and print the pin
+    needs: [plan, build]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: sigstore/cosign-installer@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag the multi-platform image
+        id: tag
+        working-directory: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          sources=()
+          for d in *; do sources+=("$IMAGE@sha256:$d"); done
+          [ "${#sources[@]}" -gt 0 ] || { echo "no digests from the build jobs"; exit 1; }
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "index:org.opencontainers.image.description=PostHog web with the posthog-k8s trusted-header login (docs/auth-proxy.md)" \
+            -t "$IMAGE:$TAG" "${sources[@]}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | jq -r .digest)
+          case "$digest" in sha256:*) ;; *) echo "no digest for $IMAGE:$TAG"; exit 1 ;; esac
+          docker buildx imagetools inspect "$IMAGE:$TAG"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Sign (keyless) the index and every platform image
+        env:
+          DIGEST: ${{ steps.tag.outputs.digest }}
+        run: cosign sign --yes --recursive "$IMAGE@$DIGEST"
+      - name: Verify the signature
+        env:
+          DIGEST: ${{ steps.tag.outputs.digest }}
+          IDENTITY: ${{ github.server_url }}/${{ github.repository }}/.github/workflows/overlay.yml@${{ github.ref }}
+        run: |
+          cosign verify "$IMAGE@$DIGEST" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "signature ok: $IDENTITY"
+      - name: Print the pin
+        env:
+          DIGEST: ${{ steps.tag.outputs.digest }}
+        run: |
+          {
+            echo "### Published $IMAGE:$TAG"
+            echo
+            echo "Pin it in \`charts/posthog/values.yaml\` (\`make overlay-check\` verifies the tag):"
+            echo
+            echo '```yaml'
+            echo "authProxy:"
+            echo "  image: $IMAGE:$TAG@$DIGEST"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
