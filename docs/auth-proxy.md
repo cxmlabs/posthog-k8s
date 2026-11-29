@@ -1,9 +1,8 @@
 # Trusted-header login
 
-Status: **implemented, not released yet**. The chart side and the login module (`overlay/`) are in
-the repository; the overlay image is published and pinned in `authProxy.image` by the release
-process. While `authProxy.image` is empty, `authProxy.enabled: true` only renders with an image
-you built yourself (`make overlay-build`).
+Status: **released in 0.3.0**. The chart pins the overlay image of its appVersion in
+`authProxy.image`; `authProxy.enabled: true` uses it. With `images.overrides.posthog`, build the
+overlay on your image ([below](#the-overlay-image)).
 
 ## Goal
 

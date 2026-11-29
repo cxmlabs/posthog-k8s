@@ -4,7 +4,7 @@ All notable changes to the chart. The format follows [Keep a Changelog](https://
 versions follow [SemVer](https://semver.org/). `appVersion` is the upstream PostHog commit the
 chart data was generated from.
 
-## [Unreleased]
+## [0.3.0] - 2026-11-29
 
 ### Added
 - Trusted-header login ([docs/auth-proxy.md](docs/auth-proxy.md)): with `authProxy.enabled`, users
@@ -13,10 +13,11 @@ chart data was generated from.
   without a mapped group get 403 and no account; owner is never granted or removed; a user left
   without an organization is deactivated and reactivated when access comes back.
 - The login is a Django module (`overlay/`) delivered as an overlay image for `web`
-  (`authProxy.image`, built on the pinned PostHog image). The value is empty until an image is
-  published for the chart's appVersion; `authProxy.enabled` then needs your own build. The image
-  tag names the PostHog commit and a hash of the module, the build refuses a base that is not
-  pinned by digest, and the module is root-owned and read-only in the image.
+  (`authProxy.image`, built on the pinned PostHog image), pinned in this release as
+  `ghcr.io/enricofranke/posthog-k8s/posthog-web:4ba4b09d…-096f1d0749bb@sha256:e4871b21…`
+  (linux/amd64, linux/arm64). The image tag names the PostHog commit and a hash of the module,
+  the build refuses a base that is not pinned by digest, and the module is root-owned and
+  read-only in the image. With `images.overrides.posthog`, build the overlay on your image.
 - `.github/workflows/overlay.yml` builds the overlay on every pull request that touches it, for
   linux/amd64 and linux/arm64 on native runners, and publishes it from `main` as
   `ghcr.io/enricofranke/posthog-k8s/posthog-web:<make overlay-tag>`, signed with cosign
@@ -72,9 +73,11 @@ chart data was generated from.
 - With `networkPolicy.enabled`, pods of the release can no longer open the router's app listener.
   If one of yours does (a `siteUrl` that points at the router Service, for example), name it in
   `networkPolicy.appIngressFrom`.
-- The router pods restart once (new pod annotation).
-- Defaults render the same manifests as 0.2.1: no ServiceAccount is created and no pod sets
-  `serviceAccountName`. `automountServiceAccountToken` stays `false` everywhere.
+- With default values only the router changes: its ingest listener also strips
+  `X-Posthog-K8s-Auth-Proxy`, and its pods restart once (new pod annotation). Everything else
+  renders as in 0.2.1: no ServiceAccount is created, no pod sets `serviceAccountName`,
+  `automountServiceAccountToken` stays `false` everywhere, and `web` keeps PostHog's image until
+  `authProxy.enabled` is set.
 
 
 ## [0.2.1] - 2026-11-04
