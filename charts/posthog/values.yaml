@@ -244,6 +244,9 @@ router:
   ports:
     app: 8080
     ingest: 8081
+  service:
+    # -- Annotations on the router Service (e.g. GKE `cloud.google.com/backend-config`).
+    annotations: {}
   # -- Request headers removed on the ingest listener, in addition to the `authProxy.*Header` names
   # and the shared-secret header, which are always removed there.
   stripHeaders: [X-Forwarded-User, X-Forwarded-Groups, X-Forwarded-Email, X-Remote-User, X-Remote-Group, Authorization-Teleport]
@@ -375,6 +378,7 @@ authProxy:
 # readinessProbe (replaces the upstream handler; startupProbe follows it),
 # persistence: {size, storageClass, selector, extraOverrides: {<claim>: {size, storageClass, selector}}},
 # extraVolumes, extraVolumeMounts, priorityClassName, serviceAccountName, args, env.
+# automountServiceAccountToken (default false; true for services that call the Kubernetes API).
 # `selector` binds the claim to pre-provisioned PersistentVolumes (e.g. local volumes with a label);
 # zookeeper has a second claim named `datalog` which extraOverrides can target.
 services:

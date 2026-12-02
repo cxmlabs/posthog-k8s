@@ -1,16 +1,16 @@
-ref: 4ba4b09d38a141f971591eb6b3e91848e0d0fdb9
+ref: 0f510dbf2f7ffe49209031cb9939f961802f4205
 inputs:
   .env.services: 444b1e108fe93c538d85e061229ebf973baca4a0937d7cd865a2e86a3f0fa711
-  bin/docker-server: e9876b3fa212d015c64132466a9a065969241a9333dcb266bf789134693df6e0
-  docker-compose.base.yml: 0799085bb99563c4c09aa6e2a9cc3beb9bdb8e95b6aba797936cf65746dc1824
-  docker-compose.hobby.yml: 61ea7eaa34737d0dc97ca6ee63802b8940675754c7fbc215e6b39e3c80afb131
+  bin/docker-server: e854e8819c4a9807a105ae40545aee4160d1ca1f93f5c572227066ecb1205c30
+  docker-compose.base.yml: e9031e3d913c2518cbfc71cdbaa83f9d635e9b58e51c3a96f050d30280bea278
+  docker-compose.hobby.yml: 1689c9beae4f6dd716cdd7ee3da252a0c92a22144b9c9003167511e8bb2ecee8
   docker/clickhouse/config.d/default.xml: 729f9bdf0c5e490d211f51c27195b75813a68ab5a1ff0aa8e047a0550a714844
-  docker/clickhouse/config.xml: baa3a3ebc6ecd6ebdf6f3db5da5e348c33d22308bd394eadaabc33b336ff37bc
+  docker/clickhouse/config.xml: 34686c4305101c3e757d75a448de524e179f4bdd1cf2de54920443be38e8bde6
   docker/clickhouse/docker-entrypoint-initdb.d/autoresearch-row-policies.sql: c7ecc4d8a5b1868af4ba685dc665472a9c2d3a701a65de356e9f21d55bc4d9e4
   docker/clickhouse/docker-entrypoint-initdb.d/init-db.sh: 86cc5bffdaf0673d50059c7fe99f1277d1d284fbc77845aef8cb14c963c61f5e
-  docker/clickhouse/user_defined_function.xml: 53b0844c53d6096a03a7cc6c573a35c3202e02d106d74f27812cf093e4f2eade
-  docker/clickhouse/users.xml: 4869beb9d28e39cc3ff70b3506db6f316fb52e8668d49434d96f3899ac719a4d
-  docker/kafka/topics.txt: 4f013537fb030dcbfdcf4457bc4e1048f7de4b182b812675829f00da28be6802
+  docker/clickhouse/user_defined_function.xml: ffaa0a72ee27c444a958e6e82be2458139974a355679e8357ff1a76dac019ab8
+  docker/clickhouse/users.xml: 0dd45b4c7271f1cf08d03a4352d9822a06fd59d9effcdb51d55b43c33cc1245a
+  docker/kafka/topics.txt: 35d307400023f4a4e8d4308d336900ee529b3ecd9f973eb6b11d775d99b75cd9
   docker/livestream/configs-hobby.yml: bf867c5214cb266b72546cdf6c358b31efcae51ca2d5bd230c95944ee8f02d3c
   docker/postgres-init-scripts/create-agent-runtime-queue-db.sh: 549783748eb51f1ecd105520a8b2fa1ec0db4494c15efd499f55636e0f159b6f
   docker/postgres-init-scripts/create-behavioral-cohorts-db.sh: 96cc767813f0286f751c4392776b7e54ee2b3b743749cabfa3f4afe7e0ae4696

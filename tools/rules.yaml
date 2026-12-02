@@ -3,7 +3,7 @@
 # charts/posthog/upstream.yaml and, when a new pattern appears, as a hard generator error.
 
 upstream:
-  repo: PostHog/posthog
+  repo: cxmlabs/posthog
   compose:
     - docker-compose.base.yml
     - docker-compose.hobby.yml
@@ -46,6 +46,7 @@ excluded:
   elasticsearch: Temporal runs with PostgreSQL visibility (ENABLE_ES=false in hobby), so no Elasticsearch
   temporal-admin-tools: interactive debugging container, not a workload
   temporal-ui: optional UI, not part of the chart
+  personhog-tables-ready: compose-only wait for web's migrations; in Kubernetes the dependents restart until the migrate Job has created the tables
 
 # Services rendered as StatefulSets with a volume claim.
 stateful:
@@ -53,10 +54,14 @@ stateful:
   zookeeper: {mountPath: /data, size: 5Gi, extra: [{name: datalog, mountPath: /datalog, size: 5Gi}]}
   kafka: {mountPath: /var/lib/redpanda/data, size: 50Gi}
   redis7: {mountPath: /data, size: 2Gi}
+  etcd: {mountPath: /etcd-data, size: 1Gi}
 
 # Services rendered as Jobs (hooks) instead of long-running workloads.
 jobs:
   asyncmigrationscheck: {hook: 'post-install,post-upgrade', weight: 5}
+  # etcd's image is distroless (no shell for the sidecar wrapper), so the key is written by a hook.
+  personhog-etcd-init: {hook: 'post-install,post-upgrade', weight: 2}
+  cyclotron-node-migrate: {hook: 'post-install,post-upgrade', weight: 2}
 
 # One-shot compose services that must run alongside another service from the first start
 # (a post-install hook would only run once every pod is ready, which consumers of the missing
@@ -82,6 +87,13 @@ ports:
   cymbal-resolution: {grpc: 50061}
   personhog-replica: {grpc: 50051, metrics: 9100}
   personhog-router: {grpc: 50052, metrics: 9101}
+  personhog-router-leader: {grpc: 50054, metrics: 9104}
+  personhog-leader: {grpc: 50053, metrics: 9102}
+  personhog-identity: {grpc: 50055, metrics: 9108}
+  personhog-writer: {}
+  personhog-publisher: {}
+  personhog-changelog-relay: {}
+  etcd: {client: 2379}
   temporal: {grpc: 7233}
   clickhouse: {http: 8123, native: 9000, interserver: 9009}
   zookeeper: {client: 2181}
@@ -120,6 +132,7 @@ probes:
   redis7: {exec: {command: [redis-cli, ping]}}
   valkey: {exec: {command: [valkey-cli, ping]}}
   temporal: {tcpSocket: {port: grpc}}
+  etcd: {exec: {command: [etcdctl, endpoint, health]}}
   zookeeper: {exec: {command: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/2181; echo ruok >&3; timeout 3 cat <&3 | grep -q imok']}}
   browserless: {httpGet: {path: /pressure, port: http}}
 
@@ -166,6 +179,13 @@ run_as:
   hypercache-server: {runAsUser: 65534, runAsGroup: 65534}
   personhog-replica: {runAsUser: 65534, runAsGroup: 65534}
   personhog-router: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-router-leader: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-leader: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-identity: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-writer: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-publisher: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-changelog-relay: {runAsUser: 65534, runAsGroup: 65534}
+  cyclotron-node-migrate: {runAsUser: 65534, runAsGroup: 65534}
   cymbal: {runAsUser: 65534, runAsGroup: 65534}
   cymbal-resolution: {runAsUser: 65534, runAsGroup: 65534}
   clickhouse: {runAsUser: 101, runAsGroup: 101, fsGroup: 101}
@@ -193,6 +213,9 @@ hosts:
   livestream: {service: livestream}
   personhog-router: {service: personhog-router}
   personhog-replica: {service: personhog-replica}
+  personhog-router-leader: {service: personhog-router-leader}
+  personhog-identity: {service: personhog-identity}
+  etcd: {service: etcd}
   cymbal: {service: cymbal}
   cymbal-resolution: {service: cymbal-resolution}
   browserless: {service: browserless}
@@ -220,6 +243,7 @@ variables:
   REGISTRY_URL: {image: posthog}
   POSTHOG_APP_TAG: {image: posthog}
   POSTHOG_NODE_TAG: {image: posthog-node}
+  NODE_IMAGES_REGISTRY_URL: {image: posthog-node}
   DOCKER_REGISTRY_PREFIX: {literal: ''}
   CLICKHOUSE_SERVER_IMAGE: {image: clickhouse}
   ANTHROPIC_API_KEY: {secret: ANTHROPIC_API_KEY, optional: true}
@@ -248,6 +272,8 @@ env_values:
   READ_DATABASE_URL: {secret: DATABASE_URL}
   PERSONS_WRITE_DATABASE_URL: {secret: DATABASE_URL}
   PERSONS_READ_DATABASE_URL: {secret: DATABASE_URL}
+  FALLBACK_DATABASE_URL: {secret: DATABASE_URL}
+  CYCLOTRON_NODE_DATABASE_URL: {secret: CYCLOTRON_NODE_DATABASE_URL}
   PGHOST: {tpl: '{{ include "posthog.host" (list $ "postgresql") }}'}
   PGUSER: {secret: PGUSER}
   PGPASSWORD: {secret: PGPASSWORD}

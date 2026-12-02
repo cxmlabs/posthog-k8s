@@ -226,6 +226,10 @@ class Rewriter:
             var = m.group(1) or m.group(3)
             default = m.group(2)
             rule = self.rules["variables"].get(var)
+            if rule is None and default is not None:
+                # Optional passthrough (${VAR:-default}): an unset compose variable resolves to its
+                # default; override it per service through services.<name>.env.
+                return default
             if rule is None:
                 self.problems.append(f"{service}.{name}: unknown compose variable ${var}")
                 return m.group(0)
@@ -334,6 +338,10 @@ def image_key(rules: dict, service: str, image: str) -> tuple[str, str, str | No
                 repo = "posthog/posthog-node" if image.endswith("-node:${POSTHOG_NODE_TAG:-latest}") else "posthog/posthog"
                 if repo.endswith("-node"):
                     key = "posthog-node"
+            elif key == "posthog-node":
+                # Upstream moved the node image to ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}.
+                m = re.search(r"NODE_IMAGES_REGISTRY_URL:-([^}]+)}", image)
+                return key, m.group(1) if m else "posthog/posthog-node", None
             elif key == "clickhouse":
                 default = re.search(r":-([^}]+)}", image).group(1)
                 repo, tag = default.rsplit(":", 1)

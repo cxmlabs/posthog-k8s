@@ -58,7 +58,8 @@ spec:
         {{- include "posthog.podAnnotations" (list $root $svc) | nindent 8 }}
     spec:
       {{- include "posthog.imagePullSecrets" $root | nindent 6 }}
-      automountServiceAccountToken: false
+      {{- /* Off unless a service needs the Kubernetes API (e.g. SANDBOX_PROVIDER=kubernetes). */}}
+      automountServiceAccountToken: {{ (index $root.Values.services $name | default dict).automountServiceAccountToken | default false }}
       {{- $podEnv := list $svc.env }}
       {{- range $sname, $side := $up.services }}
       {{- if and (eq $side.kind "sidecar") (eq $side.sidecarOf $name) }}
