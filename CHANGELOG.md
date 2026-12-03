@@ -21,10 +21,16 @@ chart data was generated from.
   instead of hooks, because the pods that need them never become ready without them:
   `personhog-etcd-init` seeds the PersonHog changelog config in etcd, `cyclotron-node-migrate`
   creates and migrates the `cyclotron_node` database the CDP workers in `plugins` keep their jobs in.
-  Upstream jobs without `hook` in tools/rules.yaml render this way.
+  An init container holds each until its datastore (etcd, PostgreSQL) accepts connections, since a
+  Job that starts before them uses up its retries within a minute. Upstream jobs without `hook` in
+  tools/rules.yaml render this way.
 - Upstream's `personhog-tables-ready` becomes an init container (psql in the bundled PostgreSQL
   image, connecting with `DATABASE_URL`) in every service that waits for the persons tables.
 - Upstream dropped `asyncmigrationscheck`; its hook Job is gone.
+- The recording rasterizer gets `TEMPORAL_SECRET_KEY` (the value of `SECRET_KEY`, which Django
+  encrypts Temporal payloads with by default) instead of `SECRET_KEY` and `INTERNAL_API_SECRET`.
+  Upstream's worker no longer reads those, refuses to start without the Temporal key, and fetches
+  recordings with a token that arrives with each render.
 - `web` follows upstream's start script: granian workers share one preloaded Django
   (`POSTHOG_GRANIAN_PRELOAD`), take connections from one listen socket and are replaced after six
   hours. `worker` freezes Django's heap before forking (`GC_FREEZE_BEFORE_POOL_FORK`).

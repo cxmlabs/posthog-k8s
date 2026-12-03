@@ -22,9 +22,21 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
+            name: TEMPORAL_SECRET_KEY
+            valueFrom:
+              secretKeyRef: {name: RELEASE-NAME-posthog-env, key: SECRET_KEY}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
             name: SECRET_KEY
             valueFrom:
               secretKeyRef: {name: RELEASE-NAME-posthog-env, key: SECRET_KEY}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INTERNAL_API_SECRET
+            valueFrom:
+              secretKeyRef: {name: RELEASE-NAME-posthog-env, key: INTERNAL_API_SECRET}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: MAX_CONCURRENT_ACTIVITIES, value: "2"}

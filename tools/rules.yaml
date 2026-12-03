@@ -185,6 +185,9 @@ resources:
   # Small Rust services (PersonHog, the Kafka consumers that feed the ingestion processors, etcd).
   # The consumers buffer up to CONSUMER_IN_FLIGHT_BYTES (64 MiB) and the leader keeps a person cache.
   personhog-leader: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 1Gi}}
+  # One-shot Jobs: an etcdctl put and the sqlx migrations of the cyclotron_node database.
+  personhog-etcd-init: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+  cyclotron-node-migrate: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 256Mi}}
   personhog-writer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
   personhog-router-leader: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}
   personhog-identity: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}

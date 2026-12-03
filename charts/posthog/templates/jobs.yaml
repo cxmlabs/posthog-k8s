@@ -37,6 +37,10 @@ jobs (personhog-etcd-init, cyclotron-node-migrate). Hooks map to Argo CD PostSyn
       restartPolicy: OnFailure
       securityContext:
         {{- include "posthog.podSecurityContext" (list $root $svc) | nindent 8 }}
+      {{- with $svc.waitInit }}
+      initContainers:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
       containers:
         - name: {{ $name }}
           image: {{ include "posthog.image" (list $root $svc.image) | quote }}
@@ -219,8 +223,9 @@ spec:
 {{- else }}
 {{- /* Plain Job, named like migrate after a hash of its spec: it runs as soon as the release is
        applied (the pods that need it restart until it has finished), and a new chart version or a
-       changed spec runs it again. */}}
+       changed spec runs it again. An init container holds it until its datastores are up. */}}
 {{- $_ := set $svc "plainJob" true }}
+{{- $_ := set $svc "waitInit" (include "posthog.jobDependencyWait" (list $root $up $svc)) }}
 {{- $spec := include "posthog.jobSpec" (list $root $name $svc $svc.command $svc.args) }}
 {{- $rev := printf "%s-%s" $root.Chart.Version $spec | sha256sum | trunc 8 }}
 ---

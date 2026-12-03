@@ -126,7 +126,7 @@ images:
   posthog-node:
     repository: ghcr.io/posthog/posthog-node
     tag: latest
-    digest: sha256:a0ed11532d0bc93bf4c3c88ee2047a0b1698f9f3f38aaf83b291b773fb559fa3
+    digest: sha256:814617063171cc34cf76905712b4d03827507c1c8c1e23b082ff194285848349
   property-defs-ai:
     repository: ghcr.io/posthog/posthog/property-defs-rs
     tag: master
@@ -138,7 +138,7 @@ images:
   recording-rasterizer:
     repository: ghcr.io/posthog/posthog-recording-rasterizer
     tag: master
-    digest: sha256:661231663fb266e1ba110f8d20e3bc3d67df7478e6987e8d40ffa91945e06404
+    digest: sha256:b22d44af70968c295aead10549eb28b7bbb48efb2fc78cebf79fa7718a9c5da4
   redis7:
     repository: redis
     tag: 7.2-alpine
@@ -369,7 +369,12 @@ services:
       secret: CYCLOTRON_NODE_DATABASE_URL
     args:
     - cyclotron-node
-    resources: *id001
+    resources:
+      requests:
+        cpu: 10m
+        memory: 64Mi
+      limits:
+        memory: 256Mi
     securityContext:
       runAsUser: 65534
       runAsGroup: 65534
@@ -1495,7 +1500,12 @@ services:
     - /personhog/config/changelog
     - '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}'
     commandTpl: true
-    resources: *id001
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
     securityContext: *id002
     job: {}
     dependsOn:

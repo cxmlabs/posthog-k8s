@@ -23,8 +23,11 @@ These pods depend on one-shot work that runs next to them:
 - `personhog-identity`, `personhog-leader` and the ingestion processors wait in the
   `personhog-tables-ready` init container until the migrate Job has created the persons tables.
 
-A few restarts until the Jobs have finished are expected. If etcd lost its volume, the seed is gone
-too: delete the finished `personhog-etcd-init-<hash>` Job and sync again to write it anew.
+A few restarts until the Jobs have finished are expected; each Job waits in its
+`wait-for-dependencies` init container until etcd or PostgreSQL accept connections. A Job that
+failed anyway (its datastore was unreachable for longer than `migrations.activeDeadlineSeconds`)
+stays failed: delete it and sync again. The same applies when etcd lost its volume and with it the
+seed: delete the finished `personhog-etcd-init-<hash>` Job and sync again to write it anew.
 
 ## Email stopped after upgrading to chart 0.4.0
 

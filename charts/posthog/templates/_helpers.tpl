@@ -381,6 +381,50 @@ usage: include "posthog.waitInitContainers" (list $ $up $svc)
 {{- end }}
 {{- end -}}
 
+{{/*
+Init container for an upstream one-shot Job (personhog-etcd-init, cyclotron-node-migrate): waits
+until the datastores the job depends on in compose accept connections. On a fresh install they
+start together with the Job, which otherwise uses up its migrations.backoffLimit retries within a
+minute and stays failed. PostgreSQL is checked with pg_isready (external servers too), other
+services with a TCP connect to their first port. Runs in the chart's PostgreSQL image.
+usage: include "posthog.jobDependencyWait" (list $ $up $svc)
+*/}}
+{{- define "posthog.jobDependencyWait" -}}
+{{- $ := index . 0 -}}{{- $up := index . 1 -}}{{- $svc := index . 2 -}}
+{{- $pg := $.Values.postgresql -}}
+{{- $checks := list -}}
+{{- $names := list -}}
+{{- range $dep := $svc.dependsOn | default list -}}
+{{- if eq $dep "db" -}}
+{{- $ext := not (empty $pg.external.host) -}}
+{{- $checks = append $checks (printf "pg_isready -q -h %s -p %v" (include "posthog.host" (list $ "postgresql")) (ternary $pg.external.port 5432 $ext)) -}}
+{{- $names = append $names "postgresql" -}}
+{{- else -}}
+{{- $w := index $up.services $dep | default dict -}}
+{{- if and (has ($w.kind | default "") (list "deployment" "statefulset")) $w.ports -}}
+{{- $checks = append $checks (printf "nc -z -w 2 %s %v" (include "posthog.serviceName" (list $ $dep)) (first $w.ports).port) -}}
+{{- $names = append $names $dep -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $checks }}
+- name: wait-for-dependencies
+  image: {{ include "posthog.chartImage" (list $ (printf "%s:%s" $pg.image.repository (toString $pg.image.tag))) | quote }}
+  imagePullPolicy: IfNotPresent
+  command:
+    - /bin/sh
+    - -c
+    - {{ printf "until %s; do echo 'waiting for %s'; sleep 2; done" (join " && " $checks) (join ", " $names) | quote }}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: {drop: [ALL]}
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
+{{- end }}
+{{- end -}}
+
 {{/* ConfigMap name for an upstream config directory, e.g. docker/clickhouse -> <fullname>-cfg-clickhouse */}}
 {{- define "posthog.configMapName" -}}
 {{- $ := index . 0 -}}{{- $dir := index . 1 -}}

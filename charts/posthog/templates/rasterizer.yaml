@@ -16,12 +16,14 @@ the pod to Temporal, recording-api, DNS and public addresses on 80/443.
 {{- $r := .Values.rasterizer }}
 {{- $name := include "posthog.serviceName" (list . "recording-rasterizer") }}
 {{- $os := .Values.objectStorage }}
+{{- /* Activity inputs are encrypted with TEMPORAL_SECRET_KEY, which Django defaults to SECRET_KEY;
+       the worker refuses to start without it. Recordings are fetched with a team-scoped token that
+       arrives with each activity, so the worker needs neither SECRET_KEY nor INTERNAL_API_SECRET. */}}
 {{- $env := list
   (dict "name" "TEMPORAL_HOST" "value" (include "posthog.host" (list . "temporal")))
   (dict "name" "TEMPORAL_PORT" "value" "7233")
   (dict "name" "TEMPORAL_NAMESPACE" "value" .Values.temporal.searchAttributes.namespace)
-  (dict "name" "SECRET_KEY" "secret" "SECRET_KEY")
-  (dict "name" "INTERNAL_API_SECRET" "secret" "INTERNAL_API_SECRET")
+  (dict "name" "TEMPORAL_SECRET_KEY" "secret" "SECRET_KEY")
   (dict "name" "RECORDING_API_BASE_URL" "value" (printf "http://%s:6738" (include "posthog.serviceName" (list . "recording-api"))))
   (dict "name" "SITE_URL" "value" .Values.posthog.siteUrl)
   (dict "name" "AWS_ACCESS_KEY_ID" "secret" "OBJECT_STORAGE_ACCESS_KEY_ID")
