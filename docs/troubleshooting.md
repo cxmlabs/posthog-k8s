@@ -10,6 +10,27 @@ database takes 10–25 minutes; a [schema seed](../README.md#fast-first-start-sc
 that down to seconds. If the Job itself is not running, check that ClickHouse and PostgreSQL are
 ready: it needs both.
 
+## PersonHog, ingestion processors or `plugins` restart right after an install or upgrade
+
+These pods depend on one-shot work that runs next to them:
+
+- `personhog-leader`, `personhog-writer` and `personhog-changelog-relay` need the changelog config
+  that the `personhog-etcd-init` Job writes into etcd; the leader refuses to start without it.
+- `plugins` needs the `cyclotron_node` database that the `cyclotron-node-migrate` Job creates and
+  migrates (`kubectl -n posthog logs job/<release>-cyclotron-node-migrate-<hash>`). With an external
+  PostgreSQL whose user may not create databases, create `cyclotron_node` yourself
+  ([production.md § 2](production.md#2-postgresql-cloudnativepg)).
+- `personhog-identity`, `personhog-leader` and the ingestion processors wait in the
+  `personhog-tables-ready` init container until the migrate Job has created the persons tables.
+
+A few restarts until the Jobs have finished are expected. If etcd lost its volume, the seed is gone
+too: delete the finished `personhog-etcd-init-<hash>` Job and sync again to write it anew.
+
+## Email stopped after upgrading to chart 0.4.0
+
+PostHog reads the SMTP settings from the environment only since December 2026. Move them from the
+instance settings page to `posthog.env` ([production.md § 5](production.md#email-and-other-instance-configuration)).
+
 ## `wait-for-migrations` init container OOMKilled
 
 Since upstream's move to Django 6.1 (2026-10), `manage.py migrate --check` loads a migration graph

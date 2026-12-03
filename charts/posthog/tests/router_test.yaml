@@ -267,3 +267,23 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "emailHeaders"
+
+  - it: annotates the router Service
+    set:
+      router.service.annotations:
+        cloud.google.com/backend-config: '{"default": "posthog"}'
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: metadata.annotations["cloud.google.com/backend-config"]
+          value: '{"default": "posthog"}'
+
+  - it: renders the router Service without annotations by default
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - notExists:
+          path: metadata.annotations

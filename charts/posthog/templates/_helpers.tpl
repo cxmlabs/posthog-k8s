@@ -163,7 +163,7 @@ usage: include "posthog.secretRef" (list $ "DATABASE_URL") -> "name/key"
 {{- include "posthog.secretRef" (list $ "OBJECT_STORAGE_ACCESS_KEY_ID") -}}
 {{- else if and (eq $key "SESSION_RECORDING_SECRET_ACCESS_KEY") (not $sr.secretAccessKey) -}}
 {{- include "posthog.secretRef" (list $ "OBJECT_STORAGE_SECRET_ACCESS_KEY") -}}
-{{- else if and (has $key (list "SECRET_KEY" "ENCRYPTION_SALT_KEYS" "BROWSERLESS_TOKEN" "INTERNAL_API_SECRET" "INTERNAL_REQUEST_TOKEN" "RECORDING_API_JWT_SECRET" "AI_GATEWAY_API_KEY" "AUTH_PROXY_SECRET")) $.Values.posthog.existingSecret -}}
+{{- else if and (has $key (list "SECRET_KEY" "ENCRYPTION_SALT_KEYS" "BROWSERLESS_TOKEN" "INTERNAL_API_SECRET" "INTERNAL_REQUEST_TOKEN" "RECORDING_API_JWT_SECRET" "CDP_SEALED_STATE_KEYS" "AI_GATEWAY_API_KEY" "AUTH_PROXY_SECRET")) $.Values.posthog.existingSecret -}}
 {{- printf "%s/%s" $.Values.posthog.existingSecret $key -}}
 {{- else -}}
 {{- printf "%s/%s" (include "posthog.envSecretName" $) $key -}}
@@ -290,11 +290,18 @@ usage: include "posthog.env" (list $ $svcName $envList)
 */}}
 {{- define "posthog.env" -}}
 {{- $ := index . 0 -}}{{- $svc := index . 1 -}}{{- $env := index . 2 -}}
-{{- /* values.services.<name>.env overrides upstream entries with the same name */ -}}
+{{- /* values.services.<name>.env overrides upstream entries with the same name (the caller appends
+       it); posthog.env replaces them in every service that has them. */ -}}
 {{- $ov := (index $.Values.services $svc | default dict).env | default list -}}
 {{- $skip := dict -}}{{- range $ov }}{{- $_ := set $skip .name true -}}{{- end -}}
+{{- $global := dict -}}{{- range $.Values.posthog.env }}{{- $_ := set $global .name . -}}{{- end -}}
 {{- range $env }}
-{{- if not (hasKey $skip .name) }}
+{{- if hasKey $skip .name }}
+{{- else if hasKey $global .name }}
+{{ toYaml (list (index $global .name)) }}
+{{- else if and (eq (.secret | default "") "CYCLOTRON_NODE_DATABASE_URL") (not (index $.Values.secrets.keys "CYCLOTRON_NODE_DATABASE_URL")) }}
+{{ include "posthog.cyclotronNodeDatabaseEnv" (list $ .name) }}
+{{- else }}
 - name: {{ .name }}
 {{- if and .secret (include "posthog.keylessStorageKey" (list $ .secret)) }}
   value: ""
@@ -312,6 +319,64 @@ usage: include "posthog.env" (list $ $svcName $envList)
 {{- else }}
   value: {{ .value | toString | quote }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+CYCLOTRON_NODE_DATABASE_URL: the CDP job queue's database on the same server as DATABASE_URL. Built
+from the chart's PostgreSQL settings with the password from PGPASSWORD (Kubernetes expands the
+$(...) reference), so it also works with an existing Secret such as CloudNativePG's. With only a
+connection URL known (postgresql.external.urlKey without passwordKey) map the key through
+secrets.keys instead.
+usage: include "posthog.cyclotronNodeDatabaseEnv" (list $ "CYCLOTRON_NODE_DATABASE_URL")
+*/}}
+{{- define "posthog.cyclotronNodeDatabaseEnv" -}}
+{{- $ := index . 0 -}}{{- $name := index . 1 -}}
+{{- $pg := $.Values.postgresql -}}
+{{- $ext := not (empty $pg.external.host) -}}
+{{- if and $ext $pg.external.existingSecret $pg.external.urlKey (not $pg.external.passwordKey) (not $pg.external.password) -}}
+{{- fail "CYCLOTRON_NODE_DATABASE_URL: postgresql.external.urlKey gives no password to build it from. Set postgresql.external.passwordKey, or map secrets.keys.CYCLOTRON_NODE_DATABASE_URL to a postgres:// URL of the cyclotron_node database" -}}
+{{- end -}}
+{{- $ref := splitn "/" 2 (include "posthog.secretRef" (list $ "PGPASSWORD")) -}}
+{{- $user := ternary $pg.external.username $pg.auth.username $ext -}}
+{{- $port := ternary $pg.external.port 5432 $ext -}}
+- name: POSTHOG_K8S_PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $ref._0 }}
+      key: {{ $ref._1 }}
+- name: {{ $name }}
+  value: {{ printf "postgres://%s:$(POSTHOG_K8S_PGPASSWORD)@%s:%v/%s" $user (include "posthog.host" (list $ "postgresql")) $port $pg.cyclotronNodeDatabase | quote }}
+{{- end -}}
+
+{{/*
+Init containers for the compose one-shots a service waits on (upstream kind `wait`, e.g.
+personhog-tables-ready). They run in the chart's PostgreSQL image, which exists with an external
+database too.
+usage: include "posthog.waitInitContainers" (list $ $up $svc)
+*/}}
+{{- define "posthog.waitInitContainers" -}}
+{{- $ := index . 0 -}}{{- $up := index . 1 -}}{{- $svc := index . 2 -}}
+{{- $pg := $.Values.postgresql -}}
+{{- range $dep := $svc.dependsOn | default list }}
+{{- $w := index $up.services $dep | default dict }}
+{{- if eq ($w.kind | default "") "wait" }}
+- name: {{ $dep }}
+  image: {{ include "posthog.chartImage" (list $ (printf "%s:%s" $pg.image.repository (toString $pg.image.tag))) | quote }}
+  imagePullPolicy: IfNotPresent
+  command:
+    {{- range $w.command }}
+    - {{ ternary (tpl . $) . (contains "{{" .) | quote }}
+    {{- end }}
+  env:
+    {{- include "posthog.env" (list $ $dep $w.env) | nindent 4 }}
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities: {drop: [ALL]}
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {memory: 128Mi}
 {{- end }}
 {{- end }}
 {{- end -}}

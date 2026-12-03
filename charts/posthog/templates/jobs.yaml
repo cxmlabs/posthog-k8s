@@ -1,7 +1,7 @@
 {{- /*
 Jobs: the migrate job (chart-defined, uses the web service's env), the Temporal search-attribute
-registration (chart-defined hook, uses temporal-django-worker's env) plus upstream jobs
-(asyncmigrationscheck). Hooks map to Argo CD PostSync hooks.
+registration and schedules (chart-defined hooks, use temporal-django-worker's env) plus upstream
+jobs (personhog-etcd-init, cyclotron-node-migrate). Hooks map to Argo CD PostSync hooks.
 */ -}}
 {{- $up := include "posthog.upstream" . | fromYaml -}}
 {{- $root := . -}}
@@ -15,9 +15,10 @@ registration (chart-defined hook, uses temporal-django-worker's env) plus upstre
 {{- $envOv := index $root.Values.services $envName | default dict }}
   backoffLimit: {{ $root.Values.migrations.backoffLimit }}
   activeDeadlineSeconds: {{ $root.Values.migrations.activeDeadlineSeconds }}
-  {{- /* Not on migrate: Argo CD recreates a regular Job that the TTL controller deleted, so the
-         migrations ran again every day. Hooks are replaced on every run anyway. */}}
-  {{- if ne $name "migrate" }}
+  {{- /* Not on plain Jobs (migrate, upstream jobs without a hook): Argo CD recreates a regular Job
+         that the TTL controller deleted, so the migrations ran again every day. Hooks are replaced
+         on every run anyway. */}}
+  {{- if not (or (eq $name "migrate") $svc.plainJob) }}
   ttlSecondsAfterFinished: 86400
   {{- end }}
   template:
@@ -199,6 +200,7 @@ spec:
 {{- $ov := index $root.Values.services $name | default dict }}
 {{- if ternary $ov.enabled true (hasKey $ov "enabled") }}
 {{- $j := $svc.job }}
+{{- if $j.hook }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -214,6 +216,27 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation
 spec:
 {{ include "posthog.jobSpec" (list $root $name $svc $svc.command $svc.args) }}
+{{- else }}
+{{- /* Plain Job, named like migrate after a hash of its spec: it runs as soon as the release is
+       applied (the pods that need it restart until it has finished), and a new chart version or a
+       changed spec runs it again. */}}
+{{- $_ := set $svc "plainJob" true }}
+{{- $spec := include "posthog.jobSpec" (list $root $name $svc $svc.command $svc.args) }}
+{{- $rev := printf "%s-%s" $root.Chart.Version $spec | sha256sum | trunc 8 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "posthog.serviceName" (list $root $name) }}-{{ $rev }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "posthog.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+{{ $spec }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

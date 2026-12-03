@@ -209,3 +209,34 @@ tests:
           path: metadata.name
           value: RELEASE-NAME-posthog-temporal-schedules
           skipEmptyTemplates: true
+
+  - it: runs upstream's one-shot jobs as plain Jobs named after their spec, not as hooks
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^RELEASE-NAME-posthog-personhog-etcd-init-[0-9a-f]{8}$
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init
+      - notExists:
+          path: spec.ttlSecondsAfterFinished
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [cyclotron-node]
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate
+      - equal:
+          path: spec.template.spec.containers[0].command[1]
+          value: --endpoints=http://RELEASE-NAME-posthog-etcd:2379
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init

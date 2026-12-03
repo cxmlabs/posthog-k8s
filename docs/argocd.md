@@ -49,7 +49,9 @@ Things to know:
   unchanged spec keeps the finished one, and it has no TTL, so Argo does not recreate it and run
   the migrations again. The superseded Job carries `argocd.argoproj.io/compare-options:
   IgnoreExtraneous`, so it does not keep the Application OutOfSync; delete it, or let a sync with
-  pruning remove it. `asyncmigrationscheck` and `temporal-search-attributes` are
+  pruning remove it. `personhog-etcd-init` and `cyclotron-node-migrate` are plain Jobs of the
+  same kind: the PersonHog leader and `plugins` never become healthy without them, so a PostSync
+  hook would wait for them forever. `temporal-search-attributes` and `temporal-schedules` are
   `post-install,post-upgrade` hooks that Argo maps to `PostSync`.
 - **Server-side apply** keeps the large ClickHouse ConfigMaps under the annotation size limit.
 - **Health:** `web` and the workers wait for the migrate Job in an init container; the
