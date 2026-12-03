@@ -27,6 +27,10 @@ chart data was generated from.
 - Upstream's `personhog-tables-ready` becomes an init container (psql in the bundled PostgreSQL
   image, connecting with `DATABASE_URL`) in every service that waits for the persons tables.
 - Upstream dropped `asyncmigrationscheck`; its hook Job is gone.
+- `ingestion-error-tracking` reaches cymbal by its fully qualified Service name
+  (`<release>-cymbal.<namespace>.svc.<clusterDomain>`). It resolves that host itself to spread
+  teams over the cymbal pods, and with upstream's move to Node 26 the lookup no longer applies the
+  pod's DNS search domains: the short name failed with `ESERVFAIL` and the consumer exited.
 - The recording rasterizer gets `TEMPORAL_SECRET_KEY` (the value of `SECRET_KEY`, which Django
   encrypts Temporal payloads with by default) instead of `SECRET_KEY` and `INTERNAL_API_SECRET`.
   Upstream's worker no longer reads those, refuses to start without the Temporal key, and fetches

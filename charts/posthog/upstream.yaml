@@ -1069,7 +1069,8 @@ services:
     - name: KAFKA_CONSUMER_FETCH_WAIT_MAX_MS
       value: '1000'
     - name: ERROR_TRACKING_CYMBAL_BASE_URL
-      value: http://{{ include "posthog.serviceName" (list $ "cymbal") }}:3302
+      value: http://{{ include "posthog.serviceName" (list $ "cymbal") }}.{{ $.Release.Namespace }}.svc.{{ $.Values.clusterDomain
+        }}:3302
       tpl: true
     - name: PERSONHOG_ADDR
       value: '{{ include "posthog.serviceName" (list $ "personhog-router") }}:50052'

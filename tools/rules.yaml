@@ -371,6 +371,10 @@ env_values:
   # The CDP job queue's own database (cyclotron_node on the same server); see posthog.env.
   CYCLOTRON_NODE_DATABASE_URL: {secret: CYCLOTRON_NODE_DATABASE_URL}
   PGHOST: {tpl: '{{ include "posthog.host" (list $ "postgresql") }}'}
+  # ingestion-error-tracking resolves this host itself (dns.resolve4, to spread teams over the pods of a
+  # headless Service). Since Node 26 that lookup does not apply the pod's DNS search domains, so a short
+  # Service name fails (ESERVFAIL) and the consumer exits: the name has to be fully qualified.
+  ERROR_TRACKING_CYMBAL_BASE_URL: {tpl: 'http://{{ include "posthog.serviceName" (list $ "cymbal") }}.{{ $.Release.Namespace }}.svc.{{ $.Values.clusterDomain }}:3302'}
   PGUSER: {secret: PGUSER}
   PGPASSWORD: {secret: PGPASSWORD}
   POSTGRES_USER: {secret: PGUSER}

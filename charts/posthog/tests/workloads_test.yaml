@@ -795,3 +795,18 @@ tests:
             name: CDP_SEALED_STATE_KEYS
             valueFrom:
               secretKeyRef: {name: my-posthog, key: CDP_SEALED_STATE_KEYS, optional: true}
+
+  - it: gives ingestion-error-tracking a fully qualified cymbal host (it resolves it without search domains)
+    release:
+      namespace: analytics
+    documentSelector:
+      path: spec.template.metadata.labels["app.kubernetes.io/component"]
+      value: ingestion-error-tracking
+    asserts:
+      - isKind:
+          of: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ERROR_TRACKING_CYMBAL_BASE_URL
+            value: http://RELEASE-NAME-posthog-cymbal.analytics.svc.cluster.local:3302
