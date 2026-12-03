@@ -44,8 +44,8 @@ chart data was generated from.
   `kafka-init` on every start, as upstream does).
 - Startup probes get `timeoutSeconds: 5` like the readiness probes; with the default of 1 s an exec
   probe (zookeeper, etcd, redis) could time out on a busy node (from the ingresse fork).
-- `authProxy.image` is empty until the overlay for this PostHog commit is published, then pinned.
-  The overlay keeps upstream's new Slack tool callbacks (`/complete/slack-tool-connect/`,
+- `authProxy.image` pins the overlay built on this PostHog commit (amd64 and arm64, signed by the
+  overlay workflow from main). The overlay keeps upstream's new Slack tool callbacks (`/complete/slack-tool-connect/`,
   `/complete/slack-tool-connected/`) open with `passwordLogin: false`: they connect an integration
   for a logged-in user.
 
