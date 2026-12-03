@@ -52,6 +52,13 @@ apiVersion: postgresql.cnpg.io/v1
 kind: Database
 metadata: {name: posthog-pg-temporal-visibility, namespace: posthog}
 spec: {name: temporal_visibility, owner: app, cluster: {name: posthog-pg}}
+---
+# The CDP job queue (plugins) keeps its jobs in a database of its own; the cyclotron-node-migrate
+# Job only applies its migrations then.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: {name: posthog-pg-cyclotron-node, namespace: posthog}
+spec: {name: cyclotron_node, owner: app, cluster: {name: posthog-pg}}
 ```
 
 CNPG generates the secret `posthog-pg-app` with keys `username`, `password`, `uri`. The chart
@@ -70,6 +77,11 @@ postgresql:
 temporal:
   skipDbCreate: true
 ```
+
+`plugins` and the `cyclotron-node-migrate` Job reach the `cyclotron_node` database
+(`postgresql.cyclotronNodeDatabase`) as the same user: the chart builds that URL from `host`,
+`port`, `username` and the password behind `passwordKey`. With `urlKey` alone, map
+`secrets.keys.CYCLOTRON_NODE_DATABASE_URL` to a Secret that holds the full URL instead.
 
 PostgreSQL 15–17 work; the compose file ships 15, the maintainers run 17.
 
@@ -182,7 +194,7 @@ Put these in your secret manager and sync them (External Secrets, Sealed Secrets
 
 | Secret | Keys | Note |
 |---|---|---|
-| `posthog-app` | `SECRET_KEY`, `ENCRYPTION_SALT_KEYS`, `BROWSERLESS_TOKEN`, `INTERNAL_API_SECRET`, `INTERNAL_REQUEST_TOKEN`, `RECORDING_API_JWT_SECRET` | `ENCRYPTION_SALT_KEYS` must never change once data exists (32 hex chars); the last two are random strings (`openssl rand -hex 32`) |
+| `posthog-app` | `SECRET_KEY`, `ENCRYPTION_SALT_KEYS`, `BROWSERLESS_TOKEN`, `INTERNAL_API_SECRET`, `INTERNAL_REQUEST_TOKEN`, `RECORDING_API_JWT_SECRET`, `CDP_SEALED_STATE_KEYS` | `ENCRYPTION_SALT_KEYS` must never change once data exists (32 hex chars); the last three are random strings (`openssl rand -hex 32`, `openssl rand -base64 24` for `CDP_SEALED_STATE_KEYS`) |
 | `posthog-clickhouse` | `CLICKHOUSE_API_PASSWORD`, `CLICKHOUSE_APP_PASSWORD`, `CLICKHOUSE_BILLING_PASSWORD`, `CLICKHOUSE_DICT_READER_PASSWORD`, `CLICKHOUSE_SIGNALS_PASSWORD` | any strong strings |
 | `posthog-s3` | `accessKeyId`, `secretAccessKey` | the IAM user above |
 | `posthog-pg-app` | `uri`, `password` | created by CNPG |
@@ -203,6 +215,26 @@ objectStorage:
 
 With every secret external, the chart's own Secret only carries derived, deterministic values,
 which is what you want under Argo CD.
+
+### Email and other instance configuration
+
+Since December 2026 PostHog reads its email (SMTP) settings, the Slack, Teams and GitHub app
+credentials and the conversations email settings from the environment only; values saved on the
+instance settings page stop working, and that page lists the ones that still need an env var.
+`posthog.env` sets them in every service upstream gives them to (web, worker,
+temporal-django-worker):
+
+```yaml
+posthog:
+  env:
+    - {name: EMAIL_HOST, value: smtp.example.com}
+    - {name: EMAIL_PORT, value: "587"}
+    - {name: EMAIL_USE_TLS, value: "true"}
+    - {name: EMAIL_DEFAULT_FROM, value: posthog@example.com}
+    - {name: EMAIL_HOST_USER, value: posthog}
+    - name: EMAIL_HOST_PASSWORD
+      valueFrom: {secretKeyRef: {name: posthog-smtp, key: password}}
+```
 
 ## 6. Traffic
 
@@ -316,6 +348,7 @@ invite people as Members (Admin/Owner for the operators).
 
 - [ ] `posthog.siteUrl` is the exact URL users open (cookies and CSRF depend on it), `publicUrl` the ingest one
 - [ ] Every secret external; `ENCRYPTION_SALT_KEYS` backed up
+- [ ] Email configured through `posthog.env` (invites, password resets and alerts are sent from there)
 - [ ] PostgreSQL PITR and a restore drill
 - [ ] ClickHouse backup CronJob (`BACKUP DATABASE posthog TO File('/var/lib/clickhouse/backups/<date>')` + sync to S3)
 - [ ] Bucket versioning or replication

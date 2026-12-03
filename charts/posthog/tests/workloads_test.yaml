@@ -602,3 +602,211 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "image"
+
+  - it: waits for the persons tables in an init container instead of rendering the one-shot
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: personhog-identity
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: personhog-tables-ready
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].image
+          pattern: ^postgres:15
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].command[2]
+          pattern: '^until psql "\$DATABASE_URL" -tAc "SELECT to_regclass\(''lifecycle_op_person''\)'
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content:
+            name: DATABASE_URL
+            valueFrom:
+              secretKeyRef:
+                name: RELEASE-NAME-posthog-env
+                key: DATABASE_URL
+
+  - it: renders no workload for a compose wait or a job
+    asserts:
+      - notMatchRegex:
+          path: metadata.name
+          pattern: -(personhog-tables-ready|personhog-etcd-init|cyclotron-node-migrate)$
+
+  - it: gives startup probes the same timeout as readiness probes
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: zookeeper
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].startupProbe.timeoutSeconds
+          value: 5
+
+  - it: mounts the service account token only where a service asks for it
+    set:
+      services.worker.automountServiceAccountToken: true
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: true
+        documentSelector:
+          path: spec.template.spec.containers[0].name
+          value: worker
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        documentSelector:
+          path: spec.template.spec.containers[0].name
+          value: web
+
+  - it: replaces upstream's instance configuration through posthog.env in every service that has it
+    set:
+      posthog.env:
+        - {name: EMAIL_HOST, value: smtp.example.com}
+        - name: EMAIL_HOST_PASSWORD
+          valueFrom: {secretKeyRef: {name: smtp, key: password}}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EMAIL_HOST, value: smtp.example.com}
+        documentSelector:
+          path: spec.template.spec.containers[0].name
+          value: worker
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: EMAIL_HOST_PASSWORD
+            valueFrom: {secretKeyRef: {name: smtp, key: password}}
+        documentSelector:
+          path: spec.template.spec.containers[0].name
+          value: temporal-django-worker
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EMAIL_HOST, value: ""}
+        documentSelector:
+          path: spec.template.spec.containers[0].name
+          value: web
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EMAIL_HOST, value: smtp.example.com}
+        documentSelector:
+          path: spec.template.spec.containers[0].name
+          value: capture
+
+  - it: lets services.<name>.env win over posthog.env
+    set:
+      posthog.env: [{name: EMAIL_HOST, value: smtp.example.com}]
+      services.web.env: [{name: EMAIL_HOST, value: smtp.web.example.com}]
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: web
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EMAIL_HOST, value: smtp.web.example.com}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EMAIL_HOST, value: smtp.example.com}
+
+  - it: builds the CDP job queue URL from the chart's PostgreSQL settings
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: plugins
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTHOG_K8S_PGPASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: RELEASE-NAME-posthog-env
+                key: PGPASSWORD
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CYCLOTRON_NODE_DATABASE_URL
+            value: postgres://posthog:$(POSTHOG_K8S_PGPASSWORD)@RELEASE-NAME-posthog-postgresql:5432/cyclotron_node
+
+  - it: takes the CDP job queue password from an external database's existing Secret
+    set:
+      postgresql.bundled: false
+      postgresql.external: {host: pg-rw, port: 5432, username: app, database: posthog, existingSecret: pg-app, urlKey: uri, passwordKey: password}
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: plugins
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTHOG_K8S_PGPASSWORD
+            valueFrom: {secretKeyRef: {name: pg-app, key: password}}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CYCLOTRON_NODE_DATABASE_URL
+            value: postgres://app:$(POSTHOG_K8S_PGPASSWORD)@pg-rw:5432/cyclotron_node
+
+  - it: uses a mapped CDP job queue URL as it is
+    set:
+      secrets.keys.CYCLOTRON_NODE_DATABASE_URL: {secret: cdp-db, key: url}
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: plugins
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CYCLOTRON_NODE_DATABASE_URL
+            valueFrom: {secretKeyRef: {name: cdp-db, key: url}}
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: POSTHOG_K8S_PGPASSWORD
+            valueFrom: {secretKeyRef: {name: RELEASE-NAME-posthog-env, key: PGPASSWORD}}
+
+  - it: refuses an external URL without a password to build the CDP job queue URL from
+    set:
+      postgresql.bundled: false
+      postgresql.external: {host: pg-rw, existingSecret: pg-app, urlKey: uri}
+    asserts:
+      - failedTemplate:
+          errorPattern: CYCLOTRON_NODE_DATABASE_URL
+
+  - it: exposes the processors' gRPC port to the Rust consumers
+    documentSelector:
+      path: spec.selector["app.kubernetes.io/component"]
+      value: ingestion-analytics-processor
+    asserts:
+      - isKind:
+          of: Service
+      - contains:
+          path: spec.ports
+          content: {name: grpc, port: 6739, targetPort: grpc, protocol: TCP}
+
+  - it: references the CDP sealed-state keys optionally, so an existing Secret without them still works
+    set:
+      posthog.existingSecret: my-posthog
+    documentSelector:
+      path: spec.template.spec.containers[0].name
+      value: plugins
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CDP_SEALED_STATE_KEYS
+            valueFrom:
+              secretKeyRef: {name: my-posthog, key: CDP_SEALED_STATE_KEYS, optional: true}
+
+  - it: gives ingestion-error-tracking a fully qualified cymbal host (it resolves it without search domains)
+    release:
+      namespace: analytics
+    documentSelector:
+      path: spec.template.metadata.labels["app.kubernetes.io/component"]
+      value: ingestion-error-tracking
+    asserts:
+      - isKind:
+          of: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ERROR_TRACKING_CYMBAL_BASE_URL
+            value: http://RELEASE-NAME-posthog-cymbal.analytics.svc.cluster.local:3302

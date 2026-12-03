@@ -209,3 +209,73 @@ tests:
           path: metadata.name
           value: RELEASE-NAME-posthog-temporal-schedules
           skipEmptyTemplates: true
+
+  - it: runs upstream's one-shot jobs as plain Jobs named after their spec, not as hooks
+    asserts:
+      - matchRegex:
+          path: metadata.name
+          pattern: ^RELEASE-NAME-posthog-personhog-etcd-init-[0-9a-f]{8}$
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init
+      - notExists:
+          path: metadata.annotations["helm.sh/hook"]
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init
+      - notExists:
+          path: spec.ttlSecondsAfterFinished
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: [cyclotron-node]
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate
+      - equal:
+          path: spec.template.spec.containers[0].command[1]
+          value: --endpoints=http://RELEASE-NAME-posthog-etcd:2379
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init
+
+  - it: holds the upstream one-shot jobs until their datastores accept connections
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].command[2]
+          value: until nc -z -w 2 RELEASE-NAME-posthog-etcd 2379; do echo 'waiting for etcd'; sleep 2; done
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: personhog-etcd-init
+      - equal:
+          path: spec.template.spec.initContainers[0].command[2]
+          value: until pg_isready -q -h RELEASE-NAME-posthog-postgresql -p 5432; do echo 'waiting for postgresql'; sleep 2; done
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].image
+          pattern: ^postgres:.*@sha256:[0-9a-f]{64}$
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate
+      - notExists:
+          path: spec.template.spec.initContainers
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: migrate
+
+  - it: checks an external PostgreSQL on its own host and port
+    set:
+      postgresql:
+        bundled: false
+        external: {host: pg.example.internal, port: 6543, password: x}
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].command[2]
+          value: until pg_isready -q -h pg.example.internal -p 6543; do echo 'waiting for postgresql'; sleep 2; done
+        documentSelector:
+          path: metadata.labels["app.kubernetes.io/component"]
+          value: cyclotron-node-migrate

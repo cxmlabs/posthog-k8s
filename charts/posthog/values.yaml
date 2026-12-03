@@ -50,12 +50,27 @@ posthog:
   optOutCapture: false
   # -- Where the browser sends CSP reports; empty disables reporting.
   cspReportEndpoint: ""
+  # -- Env entries (value or valueFrom) that replace upstream's entry of the same name in every
+  # service that has one; services.<name>.env still wins. Meant for the instance configuration
+  # PostHog reads from the environment only since 2026-12 (EMAIL_*, SLACK_APP_*, GITHUB_APP_SLUG,
+  # ...), which upstream gives web, worker and temporal-django-worker. Values saved on the instance
+  # settings page no longer take effect. Example:
+  #   env:
+  #     - {name: EMAIL_HOST, value: smtp.example.com}
+  #     - {name: EMAIL_PORT, value: "587"}
+  #     - {name: EMAIL_USE_TLS, value: "true"}
+  #     - {name: EMAIL_DEFAULT_FROM, value: posthog@example.com}
+  #     - {name: EMAIL_HOST_USER, value: posthog}
+  #     - name: EMAIL_HOST_PASSWORD
+  #       valueFrom: {secretKeyRef: {name: posthog-smtp, key: password}}
+  env: []
   # -- Existing Secret with keys SECRET_KEY, ENCRYPTION_SALT_KEYS, BROWSERLESS_TOKEN, INTERNAL_API_SECRET,
-  # INTERNAL_REQUEST_TOKEN, RECORDING_API_JWT_SECRET (and AI_GATEWAY_API_KEY with geminiGateway,
-  # AUTH_PROXY_SECRET with authProxy).
-  # Recommended for GitOps: the chart does not generate secrets when this is set. INTERNAL_REQUEST_TOKEN
-  # and RECORDING_API_JWT_SECRET are optional: without them flag test evaluation in the UI fails and
-  # recording-api falls back to INTERNAL_API_SECRET (see CHANGELOG 0.2.0).
+  # INTERNAL_REQUEST_TOKEN, RECORDING_API_JWT_SECRET, CDP_SEALED_STATE_KEYS (and AI_GATEWAY_API_KEY
+  # with geminiGateway, AUTH_PROXY_SECRET with authProxy).
+  # Recommended for GitOps: the chart does not generate secrets when this is set. INTERNAL_REQUEST_TOKEN,
+  # RECORDING_API_JWT_SECRET and CDP_SEALED_STATE_KEYS are optional: without them flag test evaluation
+  # in the UI fails, recording-api falls back to INTERNAL_API_SECRET (see CHANGELOG 0.2.0) and CDP
+  # keeps login codes and reset links unsealed on its intake topic.
   existingSecret: ""
   # -- Inline secrets (used only when existingSecret is empty). Empty values are generated on install
   # and kept across upgrades via lookup. NOTE: `helm template` and Argo CD render without lookup, so
@@ -69,6 +84,9 @@ posthog:
     internalRequestToken: ""
     # -- Signs the team-scoped tokens web/worker/temporal-django-worker send to recording-api.
     recordingApiJwtSecret: ""
+    # -- Seals login codes and reset links on the CDP intake topic (plugins). Comma-separated keys,
+    # newest first; never drop a key while sealed records may still be queued.
+    cdpSealedStateKeys: ""
     anthropicApiKey: ""
     openaiApiKey: ""
 
@@ -96,6 +114,9 @@ postgresql:
     # -- Empty generates a password on install.
     password: ""
     database: posthog
+  # -- Database of the CDP job queue (CYCLOTRON_NODE_DATABASE_URL) on the same server, same user. The
+  # cyclotron-node-migrate Job creates it when the user may CREATE DATABASE; otherwise create it first.
+  cyclotronNodeDatabase: cyclotron_node
   persistence:
     size: 20Gi
     storageClass: ""
@@ -244,6 +265,9 @@ router:
   ports:
     app: 8080
     ingest: 8081
+  service:
+    # -- Annotations on the router Service (e.g. GKE's cloud.google.com/backend-config).
+    annotations: {}
   # -- Request headers removed on the ingest listener, in addition to the `authProxy.*Header` names
   # and the shared-secret header, which are always removed there.
   stripHeaders: [X-Forwarded-User, X-Forwarded-Groups, X-Forwarded-Email, X-Remote-User, X-Remote-Group, Authorization-Teleport]
@@ -347,7 +371,7 @@ authProxy:
   # repository:<make overlay-tag>@sha256:...; empty while no image is published for this
   # appVersion, and rendering then fails with `enabled: true`. Set it to your own build
   # (`make overlay-build`) to use one; a tag without a digest follows the tag.
-  image: ghcr.io/enricofranke/posthog-k8s/posthog-web:4ba4b09d38a141f971591eb6b3e91848e0d0fdb9-096f1d0749bb@sha256:e4871b21eb8d30de5954e2cc2d1a0f0a0d98a7e055779301f451b2759c873ff1
+  image: ""
   # -- Header with the proxy's name for the user. Only the display name of a newly created account;
   # it never selects or changes one.
   userHeader: X-Forwarded-User
@@ -374,7 +398,9 @@ authProxy:
 # topologySpreadConstraints, podSecurityContext, containerSecurityContext, readOnlyRootFilesystem,
 # readinessProbe (replaces the upstream handler; startupProbe follows it),
 # persistence: {size, storageClass, selector, extraOverrides: {<claim>: {size, storageClass, selector}}},
-# extraVolumes, extraVolumeMounts, priorityClassName, serviceAccountName, args, env.
+# extraVolumes, extraVolumeMounts, priorityClassName, serviceAccountName, args, env,
+# automountServiceAccountToken (default false; for a service that needs the Kubernetes API, e.g.
+# SANDBOX_PROVIDER=kubernetes, together with serviceAccountName).
 # `selector` binds the claim to pre-provisioned PersistentVolumes (e.g. local volumes with a label);
 # zookeeper has a second claim named `datalog` which extraOverrides can target.
 services:
@@ -394,6 +420,8 @@ services:
     persistence: {size: 5Gi, storageClass: ""}
   redis7:
     persistence: {size: 2Gi, storageClass: ""}
+  etcd:
+    persistence: {size: 1Gi, storageClass: ""}
 
 # Cluster DNS domain, used for ExternalName aliases.
 clusterDomain: cluster.local

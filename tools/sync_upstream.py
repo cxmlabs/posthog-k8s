@@ -229,6 +229,13 @@ class Rewriter:
             if rule is None:
                 self.problems.append(f"{service}.{name}: unknown compose variable ${var}")
                 return m.group(0)
+            if rule.get("default"):
+                # Settings the hobby .env may set: the chart renders compose's default, and
+                # services.<name>.env (or posthog.env) overrides it.
+                if default is None or "$" in default:
+                    self.problems.append(f"{service}.{name}: ${var} has no literal compose default")
+                    return m.group(0)
+                return default
             if "secret" in rule:
                 if m.group(0) == escaped.strip("'\""):
                     whole_secret = Env(name, secret=rule["secret"], optional=rule.get("optional", False))
@@ -334,6 +341,12 @@ def image_key(rules: dict, service: str, image: str) -> tuple[str, str, str | No
                 repo = "posthog/posthog-node" if image.endswith("-node:${POSTHOG_NODE_TAG:-latest}") else "posthog/posthog"
                 if repo.endswith("-node"):
                     key = "posthog-node"
+            elif key == "posthog-node":
+                # ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
+                m = re.fullmatch(r"\$\{NODE_IMAGES_REGISTRY_URL:-([^}]+)\}:\$\{POSTHOG_NODE_TAG:-latest\}", image)
+                if not m:
+                    raise SyncError(f"{service}: unhandled posthog-node image reference {image}")
+                return key, m.group(1), None
             elif key == "clickhouse":
                 default = re.search(r":-([^}]+)}", image).group(1)
                 repo, tag = default.rsplit(":", 1)
@@ -435,7 +448,8 @@ def build(rules: dict, source: Source, want_digests: bool) -> tuple[dict, dict[s
     rw = Rewriter(rules)
     out_services: dict[str, dict] = {}
     images: dict[str, dict] = {}
-    known = set(rules["excluded"]) | set(rules["stateful"]) | set(rules["jobs"]) | set(rules["ports"]) | set(rules.get("sidecars", {}))
+    waits = rules.get("waits", {})
+    known = set(rules["excluded"]) | set(rules["stateful"]) | set(rules["jobs"]) | set(rules["ports"]) | set(rules.get("sidecars", {})) | set(waits)
 
     for name, svc in services.items():
         if name in rules["excluded"]:
@@ -446,8 +460,12 @@ def build(rules: dict, source: Source, want_digests: bool) -> tuple[dict, dict[s
         if svc.get("build") and not svc.get("image"):
             rw.problems.append(f"{name}: build-only service without image")
             continue
-        key, repo, fixed_tag = image_key(rules, name, svc["image"])
-        images.setdefault(key, {"repository": repo, "tag": fixed_tag or (image_tag(svc["image"]) if "$" not in svc["image"] else None)})
+        if name in waits:
+            # Waits run in one of the chart's own images (e.g. the bundled PostgreSQL image for psql).
+            key = waits[name]["image"]
+        else:
+            key, repo, fixed_tag = image_key(rules, name, svc["image"])
+            images.setdefault(key, {"repository": repo, "tag": fixed_tag or (image_tag(svc["image"]) if "$" not in svc["image"] else None)})
 
         raw_env = dict(svc.get("environment") or {})
         if svc.get("env_file"):
@@ -472,6 +490,14 @@ def build(rules: dict, source: Source, want_digests: bool) -> tuple[dict, dict[s
         if command is None:
             entrypoint = split_command(svc.get("entrypoint"))
             cmd = split_command(svc.get("command"))
+            for old, new in (waits.get(name, {}).get("replace") or {}).items():
+                # Compose-only connection details in a wait script; a replacement that no longer
+                # matches means upstream rewrote the script.
+                parts = [p for p in (entrypoint or []) + (cmd or []) if old in p]
+                if len(parts) != 1:
+                    rw.problems.append(f"{name}: wait replacement {old!r} matches {len(parts)} command parts, expected 1")
+                entrypoint = [p.replace(old, new) for p in entrypoint] if entrypoint else entrypoint
+                cmd = [p.replace(old, new) for p in cmd] if cmd else cmd
             if entrypoint is not None:
                 command, cmd_tpl = rw.command(name, entrypoint)
                 args, a_tpl = rw.command(name, cmd)
@@ -484,6 +510,8 @@ def build(rules: dict, source: Source, want_digests: bool) -> tuple[dict, dict[s
         kind = "job" if name in rules["jobs"] else "statefulset" if name in rules["stateful"] else "deployment"
         if name in rules.get("sidecars", {}):
             kind = "sidecar"
+        if name in waits:
+            kind = "wait"
         entry: dict[str, Any] = {
             "kind": kind,
             "image": key,

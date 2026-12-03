@@ -25,8 +25,9 @@ MIN_SECRET_LENGTH = 32
 
 # PostHog's own ways into an account, as routed at the pinned upstream commit. DRF also serves its
 # routes with a format suffix (/api/login.json). /login is the page itself; below it are the social
-# and partner logins. /complete/<backend>/ is the social login callback, while the github-link and
-# slack-link callbacks under it connect an integration to a logged-in user. /admin/login/ is the
+# and partner logins. /complete/<backend>/ is the social login callback, while the github-link,
+# slack-link and slack-tool-connect(ed) callbacks under it connect an integration to a logged-in
+# user. /admin/login/ is the
 # Django admin's password form, routed only with ADMIN_PORTAL_ENABLED; /admin/login/user/<id>/ is
 # loginas, which needs a logged-in staff user and stays open.
 _PASSWORD_PATHS = (
@@ -40,7 +41,7 @@ _PASSWORD_PATHS = (
     re.compile(r"^/account/login([/.]|$)"),
     re.compile(r"^/agentic/login([/.]|$)"),
     re.compile(r"^/login/[^/]"),
-    re.compile(r"^/complete/(?!github-link/?$|slack-link(/|$))[^/]+/?$"),
+    re.compile(r"^/complete/(?!github-link/?$|slack-link(/|$)|slack-tool-connect(ed)?/?$)[^/]+/?$"),
     re.compile(r"^/admin/login/?$"),
 )
 

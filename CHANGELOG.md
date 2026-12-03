@@ -4,6 +4,84 @@ All notable changes to the chart. The format follows [Keep a Changelog](https://
 versions follow [SemVer](https://semver.org/). `appVersion` is the upstream PostHog commit the
 chart data was generated from.
 
+## [0.4.0] - 2026-12-03
+
+### Changed
+- Upstream PostHog `95129769` (2026-12-03), was `4ba4b09d` (2026-11-03).
+- PersonHog takes over person writes (`PERSONHOG_WRITE_PATH=leader`): new services
+  `personhog-leader`, `personhog-writer`, `personhog-router-leader`, `personhog-identity`,
+  `personhog-publisher` and `personhog-changelog-relay`, coordinated through a new `etcd`
+  StatefulSet (1 Gi volume).
+- Ingestion is split upstream: `ingestion-general` is gone. Rust consumers
+  (`ingestion-analytics-{main,historical,overflow}-consumer`, `ingestion-heatmaps-consumer`,
+  `ingestion-clientwarnings-consumer`) read Kafka and stream batches to Node processors
+  (`ingestion-analytics-processor`, `ingestion-heatmaps-processor`,
+  `ingestion-clientwarnings-processor`, gRPC on 6739); AI events get `ingestion-ai`.
+- Two new one-shot Jobs, rendered like `migrate` as plain Jobs named after a hash of their spec
+  instead of hooks, because the pods that need them never become ready without them:
+  `personhog-etcd-init` seeds the PersonHog changelog config in etcd, `cyclotron-node-migrate`
+  creates and migrates the `cyclotron_node` database the CDP workers in `plugins` keep their jobs in.
+  An init container holds each until its datastore (etcd, PostgreSQL) accepts connections, since a
+  Job that starts before them uses up its retries within a minute. Upstream jobs without `hook` in
+  tools/rules.yaml render this way.
+- Upstream's `personhog-tables-ready` becomes an init container (psql in the bundled PostgreSQL
+  image, connecting with `DATABASE_URL`) in every service that waits for the persons tables.
+- Upstream dropped `asyncmigrationscheck`; its hook Job is gone.
+- `ingestion-error-tracking` reaches cymbal by its fully qualified Service name
+  (`<release>-cymbal.<namespace>.svc.<clusterDomain>`). It resolves that host itself to spread
+  teams over the cymbal pods, and with upstream's move to Node 26 the lookup no longer applies the
+  pod's DNS search domains: the short name failed with `ESERVFAIL` and the consumer exited.
+- The recording rasterizer gets `TEMPORAL_SECRET_KEY` (the value of `SECRET_KEY`, which Django
+  encrypts Temporal payloads with by default) instead of `SECRET_KEY` and `INTERNAL_API_SECRET`.
+  Upstream's worker no longer reads those, refuses to start without the Temporal key, and fetches
+  recordings with a token that arrives with each render.
+- `web` follows upstream's start script: granian workers share one preloaded Django
+  (`POSTHOG_GRANIAN_PRELOAD`), take connections from one listen socket and are replaced after six
+  hours. `worker` freezes Django's heap before forking (`GC_FREEZE_BEFORE_POOL_FORK`).
+- Settings the hobby `.env` may set render upstream's default instead of a copy kept in the rules,
+  so they follow upstream: `OPENAI_MODEL` is now `gpt-6-luna` (was `gpt-4.1-mini`).
+- The bundled Redpanda keeps a topic for at most 24 hours or 1 GiB per partition (set by
+  `kafka-init` on every start, as upstream does).
+- Startup probes get `timeoutSeconds: 5` like the readiness probes; with the default of 1 s an exec
+  probe (zookeeper, etcd, redis) could time out on a busy node (from the ingresse fork).
+- `authProxy.image` is empty until the overlay for this PostHog commit is published, then pinned.
+  The overlay keeps upstream's new Slack tool callbacks (`/complete/slack-tool-connect/`,
+  `/complete/slack-tool-connected/`) open with `passwordLogin: false`: they connect an integration
+  for a logged-in user.
+
+### Added
+- `posthog.env`: env entries that replace upstream's entry of the same name in every service that
+  has one, for PostHog's instance configuration (see Upgrade notes).
+- `CDP_SEALED_STATE_KEYS` in the chart's Secret (`posthog.secrets.cdpSealedStateKeys`, generated
+  when empty; optional in `posthog.existingSecret`): seals login codes and reset links on the CDP
+  intake topic.
+- `postgresql.cyclotronNodeDatabase` (default `cyclotron_node`). The URL is built from the chart's
+  PostgreSQL settings with the password from `PGPASSWORD`, so CloudNativePG's Secret works as it is;
+  `secrets.keys.CYCLOTRON_NODE_DATABASE_URL` takes a full URL instead.
+- `router.service.annotations` (from the cxmlabs fork).
+- `services.<name>.automountServiceAccountToken` for a service that needs the Kubernetes API,
+  default `false` (from the cxmlabs fork).
+- tools/sync_upstream.py: `default: true` variables, `waits` (compose one-shots that become init
+  containers) and the node image on GHCR (`NODE_IMAGES_REGISTRY_URL`).
+
+### Upgrade notes
+- **Email:** PostHog now reads the SMTP settings (and the Slack, Teams and GitHub app credentials)
+  from the environment only. Values saved on the instance settings page stop working; move them to
+  `posthog.env` ([docs/production.md](docs/production.md#email-and-other-instance-configuration)).
+- **External PostgreSQL:** `plugins` needs the `cyclotron_node` database. The
+  `cyclotron-node-migrate` Job creates it when the user may `CREATE DATABASE`; otherwise create it
+  first (CloudNativePG: a `Database` resource, see docs/production.md § 2). With
+  `postgresql.external.urlKey` and no `passwordKey`, rendering fails until you set `passwordKey` or
+  map `secrets.keys.CYCLOTRON_NODE_DATABASE_URL`.
+- With `posthog.existingSecret`, add `CDP_SEALED_STATE_KEYS` (`openssl rand -base64 24`) to seal
+  login codes on the CDP intake topic; without it they stay unsealed, as before.
+- 15 more pods (51 with default values) and about 2.3 GiB more memory requests.
+- Every pod restarts. `ingestion-general` is removed; the new consumers continue from its
+  committed offsets, since they use the same consumer groups (`clickhouse-ingestion`,
+  `-historical`, `-overflow`, `-ai`, `heatmaps_ingestion`). PersonHog, the processors and
+  `plugins` may restart a few times until `migrate`, `personhog-etcd-init` and
+  `cyclotron-node-migrate` have finished.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

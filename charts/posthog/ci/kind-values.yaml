@@ -81,6 +81,32 @@ services:
       limits: {memory: 3Gi}
   browserless:
     enabled: false
+  # Smaller requests than the defaults so that every pod, the migrate Job included, fits next to
+  # the control plane (about 1 CPU) on the 4 vCPU runner. Limits stay as they are.
+  plugins:
+    resources:
+      requests: {cpu: 50m, memory: 384Mi}
+      limits: {memory: 1536Mi}
+  ingestion-sessionreplay:
+    resources:
+      requests: {cpu: 25m, memory: 256Mi}
+      limits: {memory: 1536Mi}
+  ingestion-analytics-processor:
+    resources:
+      requests: {cpu: 25m, memory: 256Mi}
+      limits: {memory: 1536Mi}
+  ingestion-ai:
+    resources:
+      requests: {cpu: 25m, memory: 192Mi}
+      limits: {memory: 1536Mi}
+  ingestion-heatmaps-processor:
+    resources:
+      requests: {cpu: 10m, memory: 128Mi}
+      limits: {memory: 1Gi}
+  ingestion-clientwarnings-processor:
+    resources:
+      requests: {cpu: 10m, memory: 128Mi}
+      limits: {memory: 1Gi}
   clickhouse:
     persistence: {size: 5Gi}
     resources:
