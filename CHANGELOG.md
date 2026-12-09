@@ -4,6 +4,14 @@ All notable changes to the chart. The format follows [Keep a Changelog](https://
 versions follow [SemVer](https://semver.org/). `appVersion` is the upstream PostHog commit the
 chart data was generated from.
 
+## [Unreleased]
+
+### Changed
+- The migrate Job runs `python manage.py setup_tasks_oauth` after `bin/migrate`. Upstream's `bin/migrate`
+  skips it under `DEPLOYMENT=hobby`, which the chart keeps so the persons migrations stay in the main
+  database, and Tasks agent sandboxes need its OAuth applications to mint their API and MCP tokens.
+  The command is idempotent, and the Job runs on a fresh install and whenever its spec changes.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added
