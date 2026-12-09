@@ -246,14 +246,22 @@ def test_aliases_cover_every_helper_and_service_host():
 
 
 def test_web_start_script_matches_upstream_docker_server_defaults():
-    """files/chart/web/start.sh is upstream's bin/docker-server minus setpriv; every export line
-    upstream sets must appear verbatim in the chart script, so an upstream change fails here."""
+    """files/chart/web/start.sh is upstream's bin/docker-server minus setpriv. Apart from comments,
+    quoting and the privilege drop the two scripts must be the same, so any upstream change (a new
+    default, a new launcher) fails here."""
     root = Path(__file__).resolve().parents[2] / "charts" / "posthog" / "files"
-    upstream = (root / "upstream" / "bin" / "docker-server").read_text().splitlines()
+    upstream = (root / "upstream" / "bin" / "docker-server").read_text()
     ours = (root / "chart" / "web" / "start.sh").read_text()
-    exports = [l.strip() for l in upstream if l.strip().startswith("export ")]
-    missing = [e for e in exports if e not in ours]
-    assert exports and not missing, f"start.sh is out of sync with bin/docker-server: {missing}"
+
+    def code(text: str) -> list[str]:
+        lines = []
+        for line in text.splitlines():
+            line = line.strip().replace("$DROP_PRIVILEGES ", "").replace('"', "")
+            if line and not line.startswith("#") and not line.startswith("DROP_PRIVILEGES="):
+                lines.append(line)
+        return lines
+
+    assert code(upstream) == code(ours), "start.sh is out of sync with bin/docker-server"
     assert "setpriv" not in ours.replace("does not call\n# setpriv", "").split("set -e", 1)[1]
     assert 'exec granian "$APP_TARGET"' in ours
 
@@ -323,3 +331,64 @@ def test_github_token_is_sent_to_the_api_and_nowhere_else():
     assert "Authorization" not in su.request_headers("https://api.github.com.example.org/x", "t0ken")
     assert "Authorization" not in su.request_headers(api, "")
 
+
+
+def test_default_rule_renders_the_compose_default_and_needs_one():
+    """Settings the hobby .env may set render compose's default; a variable with that rule but no
+    literal default is a problem, not an empty value."""
+    rw = su.Rewriter(RULES)
+    env = {e.name: e for e in rw.env("web", {"EMAIL_HOST": "${EMAIL_HOST:-}", "GRANIAN_WORKERS": "${GRANIAN_WORKERS:-2}"})}
+    assert env["EMAIL_HOST"].value == "" and env["GRANIAN_WORKERS"].value == "2"
+    assert rw.problems == []
+    rw = su.Rewriter(RULES)
+    rw.env("web", {"EMAIL_HOST": "$EMAIL_HOST", "OPENAI_MODEL": "${OPENAI_MODEL:-$OTHER}"})
+    assert any("$EMAIL_HOST has no literal compose default" in p for p in rw.problems)
+    assert any("$OPENAI_MODEL has no literal compose default" in p for p in rw.problems)
+
+
+def test_node_image_from_the_ghcr_registry_variable():
+    key, repo, tag = su.image_key(RULES, "plugins", "${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}")
+    assert (key, repo, tag) == ("posthog-node", "ghcr.io/posthog/posthog-node", None)
+    with pytest.raises(su.SyncError):
+        su.image_key(RULES, "plugins", "${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:pinned")
+
+
+WAIT_HOBBY = MINI_HOBBY + """
+  personhog-tables-ready:
+    image: postgres:15.12-alpine
+    environment:
+      PGPASSWORD: posthog
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until psql -h db -U posthog -d posthog -tAc "SELECT 1" | grep -q t; do sleep 5; done
+    depends_on: [db]
+"""
+
+
+def test_wait_service_becomes_an_init_container_entry():
+    """A compose one-shot that only waits is rendered as kind `wait` in a chart image, with the
+    compose-only connection replaced; it registers no upstream image."""
+    src = FakeSource({"docker-compose.base.yml": MINI_BASE, "docker-compose.hobby.yml": WAIT_HOBBY, ".env.services": ""})
+    data, _ = su.build(mini_rules(), src, want_digests=False)
+    wait = data["services"]["personhog-tables-ready"]
+    assert wait["kind"] == "wait" and wait["image"] == "postgresql"
+    assert wait["command"][:2] == ["sh", "-c"]
+    assert wait["command"][2].startswith('until psql "$DATABASE_URL" -tAc')
+    env = {e["name"]: e for e in wait["env"]}
+    assert env["DATABASE_URL"] == {"name": "DATABASE_URL", "secret": "DATABASE_URL"}
+    assert "postgresql" not in data["images"] and "personhog-tables-ready" not in data["images"]
+
+
+def test_wait_replacement_that_no_longer_matches_fails_the_sync():
+    src = FakeSource({"docker-compose.base.yml": MINI_BASE, "docker-compose.hobby.yml": WAIT_HOBBY.replace("-U posthog", "-U app"), ".env.services": ""})
+    with pytest.raises(su.SyncError, match="wait replacement"):
+        su.build(mini_rules(), src, want_digests=False)
+
+
+def test_jobs_without_hook_stay_plain_jobs():
+    """personhog-etcd-init and cyclotron-node-migrate gate pods that never become ready without
+    them, so they must not be hooks (a hook waits for every pod under helm --wait)."""
+    for name in ("personhog-etcd-init", "cyclotron-node-migrate"):
+        assert "hook" not in RULES["jobs"][name]

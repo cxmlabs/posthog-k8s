@@ -1,7 +1,7 @@
 {{- /*
 Jobs: the migrate job (chart-defined, uses the web service's env), the Temporal search-attribute
-registration (chart-defined hook, uses temporal-django-worker's env) plus upstream jobs
-(asyncmigrationscheck). Hooks map to Argo CD PostSync hooks.
+registration and schedules (chart-defined hooks, use temporal-django-worker's env) plus upstream
+jobs (personhog-etcd-init, cyclotron-node-migrate). Hooks map to Argo CD PostSync hooks.
 */ -}}
 {{- $up := include "posthog.upstream" . | fromYaml -}}
 {{- $root := . -}}
@@ -15,9 +15,10 @@ registration (chart-defined hook, uses temporal-django-worker's env) plus upstre
 {{- $envOv := index $root.Values.services $envName | default dict }}
   backoffLimit: {{ $root.Values.migrations.backoffLimit }}
   activeDeadlineSeconds: {{ $root.Values.migrations.activeDeadlineSeconds }}
-  {{- /* Not on migrate: Argo CD recreates a regular Job that the TTL controller deleted, so the
-         migrations ran again every day. Hooks are replaced on every run anyway. */}}
-  {{- if ne $name "migrate" }}
+  {{- /* Not on plain Jobs (migrate, upstream jobs without a hook): Argo CD recreates a regular Job
+         that the TTL controller deleted, so the migrations ran again every day. Hooks are replaced
+         on every run anyway. */}}
+  {{- if not (or (eq $name "migrate") $svc.plainJob) }}
   ttlSecondsAfterFinished: 86400
   {{- end }}
   template:
@@ -36,6 +37,10 @@ registration (chart-defined hook, uses temporal-django-worker's env) plus upstre
       restartPolicy: OnFailure
       securityContext:
         {{- include "posthog.podSecurityContext" (list $root $svc) | nindent 8 }}
+      {{- with $svc.waitInit }}
+      initContainers:
+        {{- . | trim | nindent 8 }}
+      {{- end }}
       containers:
         - name: {{ $name }}
           image: {{ include "posthog.image" (list $root $svc.image) | quote }}
@@ -104,12 +109,15 @@ registration (chart-defined hook, uses temporal-django-worker's env) plus upstre
        name carries a hash of the rendered spec (image, env, script, resources): any change makes a
        new Job, the same spec keeps the finished one and a sync re-applies it unchanged. */}}
 {{- $spec := "" }}
+{{- /* bin/migrate skips setup_tasks_oauth under DEPLOYMENT=hobby, which keeps the persons migrations in the main
+       database; agent sandboxes need its OAuth applications, and the command is idempotent. */}}
+{{- $migrateAndOauth := "./bin/migrate\nexec python manage.py setup_tasks_oauth" }}
 {{- if .Values.migrations.sessionsV3Reset }}
 {{- /* Installs from before 2026-10-28 carry an empty raw_sessions_v3 in the old shape; see the script. */}}
-{{- $script := printf "python - <<'PY'\n%s\nPY\nexec ./bin/migrate" (.Files.Get "files/migrate/sessions_v3_reset.py" | trim) }}
+{{- $script := printf "python - <<'PY'\n%s\nPY\n%s" (.Files.Get "files/migrate/sessions_v3_reset.py" | trim) $migrateAndOauth }}
 {{- $spec = include "posthog.jobSpec" (list . "migrate" $migrate (list "/bin/sh" "-ec") (list $script)) }}
 {{- else }}
-{{- $spec = include "posthog.jobSpec" (list . "migrate" $migrate (list "./bin/migrate") (list)) }}
+{{- $spec = include "posthog.jobSpec" (list . "migrate" $migrate (list "/bin/sh" "-ec") (list $migrateAndOauth)) }}
 {{- end }}
 {{- $rev := printf "%s-%s" .Chart.Version $spec | sha256sum | trunc 8 }}
 ---
@@ -199,6 +207,7 @@ spec:
 {{- $ov := index $root.Values.services $name | default dict }}
 {{- if ternary $ov.enabled true (hasKey $ov "enabled") }}
 {{- $j := $svc.job }}
+{{- if $j.hook }}
 ---
 apiVersion: batch/v1
 kind: Job
@@ -214,6 +223,28 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation
 spec:
 {{ include "posthog.jobSpec" (list $root $name $svc $svc.command $svc.args) }}
+{{- else }}
+{{- /* Plain Job, named like migrate after a hash of its spec: it runs as soon as the release is
+       applied (the pods that need it restart until it has finished), and a new chart version or a
+       changed spec runs it again. An init container holds it until its datastores are up. */}}
+{{- $_ := set $svc "plainJob" true }}
+{{- $_ := set $svc "waitInit" (include "posthog.jobDependencyWait" (list $root $up $svc)) }}
+{{- $spec := include "posthog.jobSpec" (list $root $name $svc $svc.command $svc.args) }}
+{{- $rev := printf "%s-%s" $root.Chart.Version $spec | sha256sum | trunc 8 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "posthog.serviceName" (list $root $name) }}-{{ $rev }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "posthog.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+{{ $spec }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

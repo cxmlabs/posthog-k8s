@@ -212,6 +212,10 @@ metadata:
   labels:
     {{- include "posthog.labels" . | nindent 4 }}
     app.kubernetes.io/component: router
+  {{- with $r.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   type: ClusterIP
   selector:

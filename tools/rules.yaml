@@ -43,7 +43,6 @@ excluded:
   proxy: replaced by the chart's router (Caddy) which has an ingest listener and an app listener
   objectstorage: legacy MinIO used only by the hobby storage migration; S3-compatible storage is configured instead
   seaweedfs: replaced by S3-compatible object storage (external or bundled SeaweedFS from the chart's own template)
-  elasticsearch: Temporal runs with PostgreSQL visibility (ENABLE_ES=false in hobby), so no Elasticsearch
   temporal-admin-tools: interactive debugging container, not a workload
   temporal-ui: optional UI, not part of the chart
 
@@ -53,10 +52,29 @@ stateful:
   zookeeper: {mountPath: /data, size: 5Gi, extra: [{name: datalog, mountPath: /datalog, size: 5Gi}]}
   kafka: {mountPath: /var/lib/redpanda/data, size: 50Gi}
   redis7: {mountPath: /data, size: 2Gi}
+  etcd: {mountPath: /etcd-data, size: 1Gi}
 
-# Services rendered as Jobs (hooks) instead of long-running workloads.
+# Services rendered as Jobs instead of long-running workloads. With `hook`, a Helm hook (Argo CD
+# PostSync) that runs once every pod is ready. Without it, a plain Job named after a hash of its
+# spec, like migrate: it runs as soon as the release is applied, because the pods that need it
+# never become ready without it (a hook would wait for them forever under `helm --wait`). A new
+# chart version or a changed spec runs it again; the dependents restart until it has finished.
 jobs:
-  asyncmigrationscheck: {hook: 'post-install,post-upgrade', weight: 5}
+  # Seeds the PersonHog changelog config in etcd; personhog-leader refuses to start without it.
+  # Upstream writes it on every `docker compose up`, the chart on every release.
+  personhog-etcd-init: {}
+  # Creates the cyclotron_node database and applies its migrations (the CDP workers in plugins
+  # keep their jobs there and refuse to start without it).
+  cyclotron-node-migrate: {}
+
+# Compose one-shot services that only wait for a condition before their dependents start. Each
+# becomes an init container in every service that depends on it, running in one of the chart's own
+# images. `replace` swaps compose-only details in the script, written as compose text (`$$` for a
+# literal `$`); a replacement that stops matching fails the sync.
+waits:
+  personhog-tables-ready:
+    image: postgresql
+    replace: {'psql -h db -U posthog -d posthog': 'psql "$$DATABASE_URL"'}
 
 # One-shot compose services that must run alongside another service from the first start
 # (a post-install hook would only run once every pod is ready, which consumers of the missing
@@ -82,6 +100,13 @@ ports:
   cymbal-resolution: {grpc: 50061}
   personhog-replica: {grpc: 50051, metrics: 9100}
   personhog-router: {grpc: 50052, metrics: 9101}
+  personhog-router-leader: {grpc: 50054, metrics: 9104}
+  personhog-leader: {grpc: 50053, metrics: 9102}
+  personhog-identity: {grpc: 50055, metrics: 9108}
+  personhog-writer: {metrics: 9103}
+  personhog-publisher: {metrics: 9109}
+  personhog-changelog-relay: {metrics: 9111}
+  etcd: {client: 2379}
   temporal: {grpc: 7233}
   clickhouse: {http: 8123, native: 9000, interserver: 9009}
   zookeeper: {client: 2181}
@@ -92,7 +117,19 @@ ports:
   # Consumers without a listener (Kafka workers): no Service is rendered.
   worker: {}
   temporal-django-worker: {}
-  ingestion-general: {http: 6738}
+  # Node ingestion processors: HTTP (health) plus the gRPC stream the Rust consumers feed them on
+  # (INGESTION_WORKER_GRPC_PORT, default 6739).
+  ingestion-analytics-processor: {http: 6738, grpc: 6739}
+  ingestion-heatmaps-processor: {http: 6738, grpc: 6739}
+  ingestion-clientwarnings-processor: {http: 6738, grpc: 6739}
+  # Rust consumers that read Kafka and hand batches to a processor (their health server on 3301
+  # is not needed by anything else).
+  ingestion-analytics-main-consumer: {}
+  ingestion-analytics-historical-consumer: {}
+  ingestion-analytics-overflow-consumer: {}
+  ingestion-heatmaps-consumer: {}
+  ingestion-clientwarnings-consumer: {}
+  ingestion-ai: {http: 6738}
   ingestion-sessionreplay: {http: 6738}
   ingestion-error-tracking: {http: 6738}
   ingestion-logs: {http: 6738}
@@ -109,7 +146,10 @@ probes:
   feature-flags: {httpGet: {path: /_readiness, port: http}}
   hypercache-server: {httpGet: {path: /_readiness, port: http}}
   plugins: {httpGet: {path: /_ready, port: http}}
-  ingestion-general: {httpGet: {path: /_ready, port: http}}
+  ingestion-analytics-processor: {httpGet: {path: /_ready, port: http}}
+  ingestion-heatmaps-processor: {httpGet: {path: /_ready, port: http}}
+  ingestion-clientwarnings-processor: {httpGet: {path: /_ready, port: http}}
+  ingestion-ai: {httpGet: {path: /_ready, port: http}}
   ingestion-sessionreplay: {httpGet: {path: /_ready, port: http}}
   ingestion-error-tracking: {httpGet: {path: /_ready, port: http}}
   ingestion-logs: {httpGet: {path: /_ready, port: http}}
@@ -120,6 +160,7 @@ probes:
   redis7: {exec: {command: [redis-cli, ping]}}
   valkey: {exec: {command: [valkey-cli, ping]}}
   temporal: {tcpSocket: {port: grpc}}
+  etcd: {exec: {command: [etcdctl, endpoint, health]}}
   zookeeper: {exec: {command: [bash, -c, 'exec 3<>/dev/tcp/127.0.0.1/2181; echo ruok >&3; timeout 3 cat <&3 | grep -q imok']}}
   browserless: {httpGet: {path: /pressure, port: http}}
 
@@ -139,7 +180,25 @@ resources:
   worker: {requests: {cpu: 100m, memory: 1Gi}, limits: {memory: 3Gi}}
   temporal-django-worker: {requests: {cpu: 100m, memory: 768Mi}, limits: {memory: 2Gi}}
   plugins: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
-  ingestion-general: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
+  ingestion-analytics-processor: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
+  ingestion-ai: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
+  # Small Rust services (PersonHog, the Kafka consumers that feed the ingestion processors, etcd).
+  # The consumers buffer up to CONSUMER_IN_FLIGHT_BYTES (64 MiB) and the leader keeps a person cache.
+  personhog-leader: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 1Gi}}
+  # One-shot Jobs: an etcdctl put and the sqlx migrations of the cyclotron_node database.
+  personhog-etcd-init: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+  cyclotron-node-migrate: {requests: {cpu: 10m, memory: 64Mi}, limits: {memory: 256Mi}}
+  personhog-writer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
+  personhog-router-leader: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}
+  personhog-identity: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}
+  personhog-publisher: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}
+  personhog-changelog-relay: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}
+  ingestion-analytics-main-consumer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
+  ingestion-analytics-historical-consumer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
+  ingestion-analytics-overflow-consumer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
+  ingestion-heatmaps-consumer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
+  ingestion-clientwarnings-consumer: {requests: {cpu: 25m, memory: 128Mi}, limits: {memory: 512Mi}}
+  etcd: {requests: {cpu: 25m, memory: 64Mi}, limits: {memory: 512Mi}}
   ingestion-sessionreplay: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1536Mi}}
   clickhouse: {requests: {cpu: 1, memory: 4Gi}, limits: {memory: 8Gi}}
   kafka: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 4Gi}}
@@ -147,9 +206,6 @@ resources:
   temporal: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 1Gi}}
   browserless: {requests: {cpu: 100m, memory: 512Mi}, limits: {memory: 2Gi}}
   cymbal: {requests: {cpu: 50m, memory: 256Mi}, limits: {memory: 1Gi}}
-  # `run_async_migrations --check` loads Django; since upstream's move to Django 6.1 (2026-10) it was
-  # OOM-killed at 1Gi, like the wait-for-migrations init container (migrations.waitResources).
-  asyncmigrationscheck: {requests: {cpu: 50m, memory: 512Mi}, limits: {memory: 2Gi}}
 
 # Pod security: which user each image runs as. `root` marks images that need uid 0
 # (documented in the chart README); everything else runs non-root with all capabilities dropped.
@@ -166,6 +222,18 @@ run_as:
   hypercache-server: {runAsUser: 65534, runAsGroup: 65534}
   personhog-replica: {runAsUser: 65534, runAsGroup: 65534}
   personhog-router: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-router-leader: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-leader: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-identity: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-writer: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-publisher: {runAsUser: 65534, runAsGroup: 65534}
+  personhog-changelog-relay: {runAsUser: 65534, runAsGroup: 65534}
+  ingestion-analytics-main-consumer: {runAsUser: 65534, runAsGroup: 65534}
+  ingestion-analytics-historical-consumer: {runAsUser: 65534, runAsGroup: 65534}
+  ingestion-analytics-overflow-consumer: {runAsUser: 65534, runAsGroup: 65534}
+  ingestion-heatmaps-consumer: {runAsUser: 65534, runAsGroup: 65534}
+  ingestion-clientwarnings-consumer: {runAsUser: 65534, runAsGroup: 65534}
+  cyclotron-node-migrate: {runAsUser: 65534, runAsGroup: 65534}
   cymbal: {runAsUser: 65534, runAsGroup: 65534}
   cymbal-resolution: {runAsUser: 65534, runAsGroup: 65534}
   clickhouse: {runAsUser: 101, runAsGroup: 101, fsGroup: 101}
@@ -193,6 +261,12 @@ hosts:
   livestream: {service: livestream}
   personhog-router: {service: personhog-router}
   personhog-replica: {service: personhog-replica}
+  personhog-router-leader: {service: personhog-router-leader}
+  personhog-identity: {service: personhog-identity}
+  etcd: {service: etcd}
+  ingestion-analytics-processor: {service: ingestion-analytics-processor}
+  ingestion-heatmaps-processor: {service: ingestion-heatmaps-processor}
+  ingestion-clientwarnings-processor: {service: ingestion-clientwarnings-processor}
   cymbal: {service: cymbal}
   cymbal-resolution: {service: cymbal-resolution}
   browserless: {service: browserless}
@@ -220,16 +294,61 @@ variables:
   REGISTRY_URL: {image: posthog}
   POSTHOG_APP_TAG: {image: posthog}
   POSTHOG_NODE_TAG: {image: posthog-node}
+  # Since 2026-11 the node image lives on GHCR: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}.
+  NODE_IMAGES_REGISTRY_URL: {image: posthog-node}
   DOCKER_REGISTRY_PREFIX: {literal: ''}
   CLICKHOUSE_SERVER_IMAGE: {image: clickhouse}
+  # Seals login codes and reset links on the CDP intake topic (upstream's installer generates it).
+  CDP_SEALED_STATE_KEYS: {secret: CDP_SEALED_STATE_KEYS, optional: true}
   ANTHROPIC_API_KEY: {secret: ANTHROPIC_API_KEY, optional: true}
   OPENAI_API_KEY: {secret: OPENAI_API_KEY, optional: true}
   OPT_OUT_CAPTURE: {tpl: '{{ .Values.posthog.optOutCapture | toString }}'}
   CSP_REPORT_ENDPOINT: {tpl: '{{ .Values.posthog.cspReportEndpoint }}'}
-  # Upstream defaults; override per service through services.<name>.env.
-  HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: {literal: 'false'}
-  OPENAI_BASE_URL: {literal: 'https://api.openai.com/v1'}
-  OPENAI_MODEL: {literal: 'gpt-4.1-mini'}
+  # Settings the hobby .env may set: the chart renders compose's default. Override them per service
+  # (services.<name>.env) or in every service that has them (posthog.env).
+  HEATMAP_BROWSERLESS_SCREENSHOT_COOKIES_ENABLED: {default: true}
+  OPENAI_BASE_URL: {default: true}
+  OPENAI_MODEL: {default: true}
+  BATCH_EXPORTS_ENABLED: {default: true}
+  TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: {default: true}
+  CELERY_WORKER_CONCURRENCY: {default: true}
+  CELERY_MAX_TASKS_PER_CHILD: {default: true}
+  GC_FREEZE_BEFORE_POOL_FORK: {default: true}
+  GRANIAN_WORKERS: {default: true}
+  GRANIAN_WORKERS_LIFETIME: {default: true}
+  GRANIAN_WORKERS_KILL_TIMEOUT: {default: true}
+  POSTHOG_GRANIAN_PRELOAD: {default: true}
+  POSTHOG_GRANIAN_SHARED_SOCKET: {default: true}
+  # Instance configuration that PostHog reads from the environment only since 2026-12 (values saved
+  # on the instance settings page stop working). Empty unless set through posthog.env.
+  EMAIL_ENABLED: {default: true}
+  EMAIL_HOST: {default: true}
+  EMAIL_PORT: {default: true}
+  EMAIL_HOST_USER: {default: true}
+  EMAIL_HOST_PASSWORD: {default: true}
+  EMAIL_USE_TLS: {default: true}
+  EMAIL_USE_SSL: {default: true}
+  EMAIL_DEFAULT_FROM: {default: true}
+  EMAIL_REPLY_TO: {default: true}
+  EMAIL_TIMEOUT: {default: true}
+  GITHUB_APP_SLUG: {default: true}
+  GITHUB_WEBHOOK_SECRET: {default: true}
+  SLACK_APP_CLIENT_ID: {default: true}
+  SLACK_APP_CLIENT_SECRET: {default: true}
+  SLACK_APP_SIGNING_SECRET: {default: true}
+  SUPPORT_SLACK_APP_CLIENT_ID: {default: true}
+  SUPPORT_SLACK_APP_CLIENT_SECRET: {default: true}
+  SUPPORT_SLACK_SIGNING_SECRET: {default: true}
+  SUPPORT_TEAMS_APP_ID: {default: true}
+  SUPPORT_TEAMS_APP_SECRET: {default: true}
+  SUPPORT_TEAMS_APP_TENANT_ID: {default: true}
+  SUPPORT_TEAMS_CATALOG_APP_ID: {default: true}
+  CONVERSATIONS_EMAIL_INBOUND_DOMAIN: {default: true}
+  CONVERSATIONS_HMAC_SIGNING_SECRET: {default: true}
+  CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY: {default: true}
+  CONVERSATIONS_EMAIL_MAILGUN_API_KEY: {default: true}
+  GROWTH_RESCORE_WEBHOOK_SECRET: {default: true}
+  REDIRECT_APP_TO_US: {default: true}
   TLS_BLOCK: {literal: ''}
   SEAWEEDFS_DOCKER_NAME: {literal: ''}
 
@@ -248,7 +367,14 @@ env_values:
   READ_DATABASE_URL: {secret: DATABASE_URL}
   PERSONS_WRITE_DATABASE_URL: {secret: DATABASE_URL}
   PERSONS_READ_DATABASE_URL: {secret: DATABASE_URL}
+  FALLBACK_DATABASE_URL: {secret: DATABASE_URL}
+  # The CDP job queue's own database (cyclotron_node on the same server); see posthog.env.
+  CYCLOTRON_NODE_DATABASE_URL: {secret: CYCLOTRON_NODE_DATABASE_URL}
   PGHOST: {tpl: '{{ include "posthog.host" (list $ "postgresql") }}'}
+  # ingestion-error-tracking resolves this host itself (dns.resolve4, to spread teams over the pods of a
+  # headless Service). Since Node 26 that lookup does not apply the pod's DNS search domains, so a short
+  # Service name fails (ESERVFAIL) and the consumer exits: the name has to be fully qualified.
+  ERROR_TRACKING_CYMBAL_BASE_URL: {tpl: 'http://{{ include "posthog.serviceName" (list $ "cymbal") }}.{{ $.Release.Namespace }}.svc.{{ $.Values.clusterDomain }}:3302'}
   PGUSER: {secret: PGUSER}
   PGPASSWORD: {secret: PGPASSWORD}
   POSTGRES_USER: {secret: PGUSER}
@@ -343,6 +469,9 @@ env_extra:
     - {name: VISIBILITY_DBNAME, value: '{{ .Values.temporal.visibilityDatabase }}', tpl: true}
   clickhouse:
     - {name: CLICKHOUSE_DO_NOT_CHOWN, value: '1'}
+  # psql connects with the chart's connection string (see waits).
+  personhog-tables-ready:
+    - {name: DATABASE_URL, secret: DATABASE_URL}
 
 # Files/dirs mounted from the compose host and their chart source.
 mounts:
@@ -371,6 +500,12 @@ mounts:
   # GeoIP database: ships inside the posthog/posthog image (/code/share/GeoLite2-City.mmdb) and is
   # copied into the pods that need it by the same init container that copies the ClickHouse assets.
   plugins:
+    - {path: /share, imageDir: share}
+  ingestion-analytics-processor:
+    - {path: /share, imageDir: share}
+  ingestion-ai:
+    - {path: /share, imageDir: share}
+  ingestion-error-tracking:
     - {path: /share, imageDir: share}
   feature-flags:
     - {path: /share, imageDir: share}

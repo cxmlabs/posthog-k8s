@@ -27,8 +27,8 @@ The analysis itself goes to Gemini through the chart's `gemini-gateway`
 
 Recordings are untrusted: anyone with a project's public token can send one. Chromium's sandbox
 (user, PID and network namespaces plus its own seccomp filter for renderers) is what keeps a
-renderer exploit away from the worker process, which holds `SECRET_KEY` and the object storage
-keys. That sandbox calls `clone`/`unshare` with namespace flags and `chroot`, which the container
+renderer exploit away from the worker process, which holds `SECRET_KEY` (as `TEMPORAL_SECRET_KEY`,
+the key Temporal payloads are encrypted with) and the object storage keys. That sandbox calls `clone`/`unshare` with namespace flags and `chroot`, which the container
 runtime's default profile (`RuntimeDefault`) blocks:
 
 ```text

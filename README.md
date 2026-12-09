@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://github.com/enricofranke/posthog-k8s/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/enricofranke/posthog-k8s/actions/workflows/ci.yml/badge.svg"></a>
   <a href="https://github.com/enricofranke/posthog-k8s/releases"><img alt="Release" src="https://img.shields.io/github/v/release/enricofranke/posthog-k8s?label=chart"></a>
-  <img alt="Upstream" src="https://img.shields.io/badge/PostHog-4ba4b09d-1d4aff">
+  <img alt="Upstream" src="https://img.shields.io/badge/PostHog-95129769-1d4aff">
   <img alt="Kubernetes" src="https://img.shields.io/badge/Kubernetes-%E2%89%A51.30-326ce5">
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
 </p>
@@ -99,23 +99,28 @@ flowchart TB
   ingest --> cap["capture · capture-ai · replay-capture<br/>capture-logs · feature-flags"]
   app --> web["web"]
   cap --> kafka[("Redpanda")]
-  kafka --> ing["ingestion-general · sessionreplay<br/>error-tracking · logs · traces · cymbal"]
+  kafka --> ing["ingestion consumers → processors<br/>analytics · heatmaps · client warnings · ai<br/>sessionreplay · error-tracking · logs · traces · cymbal"]
   ing --> ch[("ClickHouse")]
   ing --> s3[("S3 / object storage")]
   web --> pg[("PostgreSQL")]
   web --> ch
   web --> temporal["Temporal<br/>+ temporal-django-worker"]
-  worker["worker · plugins · recording-api<br/>personhog · livestream · browserless"] --> ch
+  ing --> ph["PersonHog<br/>router · leader · writer · identity<br/>+ etcd"]
+  ph --> pg
+  worker["worker · plugins · recording-api<br/>livestream · browserless"] --> ch
 ```
 
 <details>
 <summary>Full service list</summary>
 
 ```
-web · worker · temporal-django-worker · plugins · ingestion-{general,sessionreplay,error-tracking,logs,traces}
-recording-api · capture · capture-ai · replay-capture · capture-logs · feature-flags · property-defs(-rs,-ai) · hypercache-server
-livestream · personhog-{router,replica} · cymbal · cymbal-resolution · browserless
-ClickHouse · Zookeeper · Redpanda · Redis · Valkey · Temporal · PostgreSQL* · SeaweedFS*      (* or external)
+web · worker · temporal-django-worker · plugins · ingestion-{ai,sessionreplay,error-tracking,logs,traces}
+ingestion-{analytics,heatmaps,clientwarnings}-processor · ingestion-analytics-{main,historical,overflow}-consumer
+ingestion-{heatmaps,clientwarnings}-consumer · recording-api · capture · capture-ai · replay-capture · capture-logs
+feature-flags · property-defs(-rs,-ai) · hypercache-server · livestream · cymbal · cymbal-resolution · browserless
+personhog-{router,router-leader,replica,leader,writer,identity,publisher,changelog-relay}
+ClickHouse · Zookeeper · Redpanda · Redis · Valkey · Temporal · etcd · PostgreSQL* · SeaweedFS*      (* or external)
+Jobs: migrate · personhog-etcd-init · cyclotron-node-migrate · temporal-search-attributes · temporal-schedules
 ```
 
 </details>
@@ -360,6 +365,16 @@ drill, a ClickHouse backup job, bucket versioning, alerts, 2FA for admins.
    With Argo CD, bump `targetRevision`.
 
 > [!WARNING]
+> **0.3.x → 0.4.0** moves PostHog from `4ba4b09d` (2026-11-03) to `95129769` (2026-12-03). Check the
+> [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-03) first:
+> - **Email:** PostHog reads its SMTP settings from the environment only now. Values saved on the
+>   instance settings page stop working; set them in `posthog.env`.
+> - **External PostgreSQL:** the CDP job queue needs a `cyclotron_node` database. Create it, or let
+>   the `cyclotron-node-migrate` Job do it if the user may create databases. With `urlKey` alone,
+>   set `passwordKey` or map `secrets.keys.CYCLOTRON_NODE_DATABASE_URL`.
+> - 15 more pods (PersonHog, etcd, split ingestion), about 2.3 GiB more memory requests.
+
+> [!WARNING]
 > **0.1.x → 0.2.0** moves PostHog from `18b824b7` (2026-09-11) to `4ba4b09d` (2026-11-03). Before
 > upgrading, check the [0.2.0 upgrade notes](CHANGELOG.md#020---2026-11-03):
 > - PostgreSQL **15 or newer** is required (`SELECT version()` on an external server).
@@ -474,8 +489,8 @@ default 2) via `services.<name>.env`.
 
 **Included:** every service from `docker-compose.hobby.yml` except the ones replaced by
 cluster-native pieces: `db` → bundled PostgreSQL template or external; `seaweedfs`/`objectstorage`
-→ S3 or bundled SeaweedFS; `proxy` → the router; `elasticsearch` → Temporal on PostgreSQL
-visibility; `temporal-ui`/`temporal-admin-tools` → not workloads.
+→ S3 or bundled SeaweedFS; `proxy` → the router; `temporal-ui`/`temporal-admin-tools` → not
+workloads; `personhog-tables-ready` → an init container in the services that wait for it.
 
 **Not (yet):** high availability for ClickHouse and Redpanda (single instance on a
 PersistentVolume, same as the compose deployment; PostHog's replicated ClickHouse layout is a
