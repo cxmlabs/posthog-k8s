@@ -123,9 +123,9 @@ tests:
           pattern: 'DROP TABLE IF EXISTS \{DB\}\.sharded_raw_sessions_v3 SYNC'
       - matchRegex:
           path: spec.template.spec.containers[0].args[0]
-          pattern: "\\nPY\\nexec \\./bin/migrate$"
+          pattern: "\\nPY\\n\\./bin/migrate\\nexec python manage\\.py setup_tasks_oauth$"
 
-  - it: runs plain bin/migrate when the sessions v3 reset is off
+  - it: runs bin/migrate then setup_tasks_oauth when the sessions v3 reset is off
     set:
       migrations.sessionsV3Reset: false
     documentSelector:
@@ -134,9 +134,10 @@ tests:
     asserts:
       - equal:
           path: spec.template.spec.containers[0].command
-          value: ["./bin/migrate"]
-      - notExists:
+          value: ["/bin/sh", "-ec"]
+      - equal:
           path: spec.template.spec.containers[0].args
+          value: ["./bin/migrate\nexec python manage.py setup_tasks_oauth"]
 
   - it: keeps the finished migrate Job for Argo CD instead of replacing it on every sync
     documentSelector:
