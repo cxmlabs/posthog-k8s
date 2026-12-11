@@ -214,3 +214,21 @@ tests:
           path: spec.template.spec.containers[0].command
       - notExists:
           path: spec.template.spec.containers[0].args
+
+  - it: rolls the pods when an object storage key changes
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/object-storage"]
+          value: ca3c3f8006dc82cb
+    set:
+      objectStorage.accessKeyId: a
+
+  - it: carries a different object storage checksum for another key
+    documentSelector: {path: kind, value: Deployment}
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/object-storage"]
+          value: 2beca63c4158ed9c
+    set:
+      objectStorage.accessKeyId: b

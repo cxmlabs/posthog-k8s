@@ -46,6 +46,12 @@ excluded:
   temporal-admin-tools: interactive debugging container, not a workload
   temporal-ui: optional UI, not part of the chart
 
+# Caddy handles that answer with `respond` instead of proxying. The chart's router does not route
+# object storage at all (the objectstorage route is excluded), so upstream's deny handles for it have
+# nothing to guard. Any other respond-only handle stays a hard error.
+caddy_respond_ignored:
+  objectstorage: refuses the browser route to the storage buckets the presign routes do not allow; the router has no storage route
+
 # Services rendered as StatefulSets with a volume claim.
 stateful:
   clickhouse: {mountPath: /var/lib/clickhouse, size: 100Gi}
@@ -405,6 +411,8 @@ env_values:
   AWS_SECRET_ACCESS_KEY: {secret: OBJECT_STORAGE_SECRET_ACCESS_KEY}
   # Session replay blob storage (may be a separate bucket).
   SESSION_RECORDING_V2_S3_ENDPOINT: {tpl: '{{ .Values.sessionReplay.storage.endpoint | default (include "posthog.objectStorageEndpoint" $) }}'}
+  # Upstream hardcodes the recordings bucket; keep the chart value so sessionReplay.storage.bucket still applies.
+  SESSION_RECORDING_V2_S3_BUCKET: {tpl: '{{ .Values.sessionReplay.storage.bucket | default .Values.objectStorage.bucket }}'}
   SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: {secret: SESSION_RECORDING_ACCESS_KEY_ID}
   SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: {secret: SESSION_RECORDING_SECRET_ACCESS_KEY}
   # Livestream / capture-logs secrets that upstream leaves as placeholders or reuses SECRET_KEY for.

@@ -6,7 +6,33 @@ chart data was generated from.
 
 ## [Unreleased]
 
+### Security
+- The bundled SeaweedFS follows upstream's hardening: release 4.54 (was 4.29; releases before 4.49
+  accept identity changes over the S3 gRPC port from any client), master, volume server and filer
+  bound to loopback, Iceberg and Lance catalogs off, no bucket auto-creation. It now registers the
+  object storage key as its only Admin identity and refuses unsigned requests, which it used to
+  serve. A separate session replay key gets an identity scoped to its bucket. Each start replaces the
+  stored IAM configuration and deletes bucket policies, and the pod reports ready only once S3
+  refuses an unsigned request.
+- With the bundled SeaweedFS the chart generates the object storage key instead of the public `any`,
+  and replaces a stored `any` on upgrade. Every pod that reads the key restarts with this release.
+  Under `helm template` or Argo CD, set `objectStorage.accessKeyId` and `secretAccessKey`.
+- A change to the object storage or session replay key in the chart values, an `existingSecret`
+  name or a `secrets.keys` mapping now rolls SeaweedFS, the PostHog pods and the rasterizer together
+  (`checksum/object-storage`). A key rotated inside an existing Secret rolls nothing: restart them.
+- With `secrets.generate: false`, an upgrade that finds the stored key `any` fails and names it: set
+  `objectStorage.accessKeyId` and `secretAccessKey`.
+- With `USE_LOCAL_SETUP=1`, map `DATAWAREHOUSE_LOCAL_ACCESS_KEY` and `DATAWAREHOUSE_LOCAL_ACCESS_SECRET`
+  to the object storage key: the bundled SeaweedFS refuses PostHog's default warehouse key. The chart fails to render when the bundled store
+  has `sessionReplay.storage.secretAccessKey` without `accessKeyId`.
+
 ### Changed
+- Upstream PostHog `91bf421c` (2026-12-09), was `95129769` (2026-12-03). Image digests move; the
+  `events_plugin_ingestion_async` topic is gone.
+- The generator skips a Caddy handle that only answers with a status code when
+  `caddy_respond_ignored` in `tools/rules.yaml` names it, and fails on any other handle without a
+  `reverse_proxy`. Upstream's `objectstorage` handle refuses browser access to buckets, and the
+  router has no storage route.
 - The migrate Job runs `python manage.py setup_tasks_oauth` after `bin/migrate`. Upstream's `bin/migrate`
   skips it under `DEPLOYMENT=hobby`, which the chart keeps so the persons migrations stay in the main
   database, and Tasks agent sandboxes need its OAuth applications to mint their API and MCP tokens.

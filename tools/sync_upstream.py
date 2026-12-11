@@ -412,10 +412,14 @@ def resolve_digest(repository: str, tag: str) -> str | None:
 # ----------------------------------------------------------------------------- caddy routes
 
 
-def parse_caddy_routes(caddyfile: str) -> list[dict]:
-    """Extract named path matchers and their reverse_proxy targets from upstream's Caddyfile."""
+def parse_caddy_routes(caddyfile: str, respond_ignored: dict | None = None) -> list[dict]:
+    """Extract named path matchers and their reverse_proxy targets from upstream's Caddyfile.
+
+    A handle that answers with `respond` instead of proxying is a hard error unless
+    rules.yaml lists it under caddy_respond_ignored."""
+    respond_ignored = respond_ignored or {}
     matchers: dict[str, list[str]] = {}
-    for m in re.finditer(r"@([\w-]+)\s*\{([^}]*)\}", caddyfile):
+    for m in re.finditer(r"@([\w-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", caddyfile):
         paths = re.findall(r"^\s*path\s+(\S+)", m.group(2), flags=re.M)
         if paths:
             matchers[m.group(1)] = paths
@@ -424,6 +428,8 @@ def parse_caddy_routes(caddyfile: str) -> list[dict]:
         name, body = m.group(1), m.group(2)
         target = re.search(r"reverse_proxy\s+([\w.-]+):(\d+)", body)
         if not target:
+            if name in respond_ignored and re.search(r"^\s*respond\s+\d+\s*$", body, flags=re.M):
+                continue
             raise SyncError(f"caddy handle @{name} without reverse_proxy")
         route = {"name": name, "paths": matchers.get(name, []), "service": target.group(1), "port": int(target.group(2))}
         strip = re.search(r"uri\s+strip_prefix\s+(\S+)", body)
@@ -549,7 +555,7 @@ def build(rules: dict, source: Source, want_digests: bool) -> tuple[dict, dict[s
         out_services[name] = entry
 
     # Router routes from upstream's Caddyfile (embedded as env in the proxy service).
-    routes = parse_caddy_routes(services["proxy"]["environment"]["CADDYFILE"])
+    routes = parse_caddy_routes(services["proxy"]["environment"]["CADDYFILE"], rules.get("caddy_respond_ignored"))
     for r in routes:
         if r["service"] in rules["excluded"] and not r.get("fallback"):
             r["excluded"] = True

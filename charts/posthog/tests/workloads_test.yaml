@@ -810,3 +810,21 @@ tests:
           content:
             name: ERROR_TRACKING_CYMBAL_BASE_URL
             value: http://RELEASE-NAME-posthog-cymbal.analytics.svc.cluster.local:3302
+
+  - it: rolls the pods when an object storage key changes
+    documentSelector: {path: "spec.template.spec.containers[0].name", value: web}
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/object-storage"]
+          value: ca3c3f8006dc82cb
+    set:
+      objectStorage.accessKeyId: a
+
+  - it: carries a different object storage checksum for another key
+    documentSelector: {path: "spec.template.spec.containers[0].name", value: web}
+    asserts:
+      - equal:
+          path: spec.template.metadata.annotations["checksum/object-storage"]
+          value: 2beca63c4158ed9c
+    set:
+      objectStorage.accessKeyId: b

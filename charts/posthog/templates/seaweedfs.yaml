@@ -3,7 +3,8 @@
 {{- if and $os.bundled.enabled (not $os.endpoint) }}
 {{- $name := include "posthog.serviceName" (list . "seaweedfs") }}
 {{- $buckets := list $os.bucket }}
-{{- with .Values.sessionReplay.storage.bucket }}{{ if ne . $os.bucket }}{{ $buckets = append $buckets . }}{{ end }}{{ end }}
+{{- $replayBucket := .Values.sessionReplay.storage.bucket | default $os.bucket }}
+{{- if ne $replayBucket $os.bucket }}{{ $buckets = append $buckets $replayBucket }}{{ end }}
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -23,6 +24,8 @@ spec:
     metadata:
       labels:
         {{- include "posthog.selectorLabels" (list . "seaweedfs") | nindent 8 }}
+      annotations:
+        checksum/object-storage: {{ include "posthog.objectStorageChecksum" . }}
     spec:
       {{- include "posthog.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -40,27 +43,113 @@ spec:
         - name: seaweedfs
           image: {{ include "posthog.chartImage" (list $ (printf "%s:%s" $os.bundled.image.repository (toString $os.bundled.image.tag))) | quote }}
           imagePullPolicy: IfNotPresent
+          # The keys reach the script through the environment, not its arguments, which every
+          # process in the pod can read.
+          env:
+            {{- range $k := list "OBJECT_STORAGE_ACCESS_KEY_ID" "OBJECT_STORAGE_SECRET_ACCESS_KEY" "SESSION_RECORDING_ACCESS_KEY_ID" "SESSION_RECORDING_SECRET_ACCESS_KEY" }}
+            {{- $ref := splitn "/" 2 (include "posthog.secretRef" (list $ $k)) }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $ref._0 }}
+                  key: {{ $ref._1 }}
+            {{- end }}
           command: ["/bin/sh", "-ec"]
+          # Mirrors upstream's hobby `objectstorage` service. Only the S3 gateway listens on the
+          # network: the master, volume server and filer have no authentication on their HTTP and
+          # gRPC ports, so they bind to loopback. SeaweedFS serves S3 without authentication while
+          # its identity store is empty, so a first server without S3 writes the identities and
+          # checks them before the full server starts. Each start replaces the whole IAM
+          # configuration, so a rotated key stops working at once.
           args:
             - |
-              /usr/bin/weed server -s3 -s3.port=8333 -master.port=9333 -dir=/data -volume.max=1000 -master.volumePreallocate=false -ip=127.0.0.1 -ip.bind=0.0.0.0 &
-              WEED_PID=$!
-              # weed shell exits 0 even when the filer is not up yet, so verify the buckets exist
-              # (mirrors upstream's readiness loop) before reporting ready.
-              until echo "s3.bucket.list" | /usr/bin/weed shell -master=127.0.0.1:9333 2>/dev/null | grep -q "{{ index $buckets 0 }}"; do
-                {{- range $buckets }}
-                echo "s3.bucket.create -name {{ . }}" | /usr/bin/weed shell -master=127.0.0.1:9333 >/dev/null 2>&1 || true
-                {{- end }}
-                sleep 3
+              rm -f /tmp/ready
+              for value in "$OBJECT_STORAGE_ACCESS_KEY_ID" "$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
+                  "$SESSION_RECORDING_ACCESS_KEY_ID" "$SESSION_RECORDING_SECRET_ACCESS_KEY"; do
+                case "$value" in "" | *'"'* | *'\'*)
+                  echo "The object storage keys must be set and must not contain a quote or a backslash" >&2
+                  exit 1 ;;
+                esac
               done
-              echo "buckets ready:"; echo "s3.bucket.list" | /usr/bin/weed shell -master=127.0.0.1:9333 2>/dev/null
-              touch /tmp/ready
-              wait $WEED_PID
+              FLAGS="-master.port=9333 -dir=/data -volume.max=1000 -master.volumePreallocate=false -ip=127.0.0.1 -ip.bind=127.0.0.1"
+              /usr/bin/weed server $FLAGS -filer &
+              BOOTSTRAP_PID=$!
+              IAM=/tmp/iam.json
+              (umask 077 && : > "$IAM")
+              identity() {
+                printf '{"name":"%s","credentials":[{"accessKey":"%s","secretKey":"%s","status":"Active"}],"actions":[%s]}' "$1" "$2" "$3" "$4"
+              }
+              EXPECTED_NAMES=posthog
+              EXPECTED_KEYS="$OBJECT_STORAGE_ACCESS_KEY_ID"
+              {
+                printf '{"identities":['
+                identity posthog "$OBJECT_STORAGE_ACCESS_KEY_ID" "$OBJECT_STORAGE_SECRET_ACCESS_KEY" '"Admin"'
+                # A separate session replay key only reaches its own bucket.
+                if [ "$SESSION_RECORDING_ACCESS_KEY_ID" = "$OBJECT_STORAGE_ACCESS_KEY_ID" ] \
+                    && [ "$SESSION_RECORDING_SECRET_ACCESS_KEY" != "$OBJECT_STORAGE_SECRET_ACCESS_KEY" ]; then
+                  echo "The session replay key needs its own key ID when its secret differs" >&2
+                  exit 1
+                fi
+                if [ "$SESSION_RECORDING_ACCESS_KEY_ID" != "$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
+                  printf ','
+                  identity replay "$SESSION_RECORDING_ACCESS_KEY_ID" "$SESSION_RECORDING_SECRET_ACCESS_KEY" \
+                    '"Read:{{ $replayBucket }}","Write:{{ $replayBucket }}","List:{{ $replayBucket }}"'
+                  EXPECTED_NAMES="$EXPECTED_NAMES replay"
+                  EXPECTED_KEYS="$EXPECTED_KEYS $SESSION_RECORDING_ACCESS_KEY_ID"
+                fi
+                printf ']}\n'
+              } > "$IAM"
+              sorted() { printf '%s\n' $1 | sort; }
+              exported() { echo "$EXPORTED" | sed -n "s/^ *\"$1\": *\"\([^\"]*\)\".*/\1/p" | sort; }
+              # weed shell exits 0 even when a command fails, so the loop checks the stored state.
+              until
+                {
+                  {{- range $buckets }}
+                  echo "s3.bucket.create -name {{ . }}"
+                  {{- end }}
+                  echo "s3.iam.import -file $IAM -apply"
+                } | /usr/bin/weed shell -master=127.0.0.1:9333 >/dev/null 2>&1
+                EXPORTED=$(echo 's3.iam.export' | /usr/bin/weed shell -master=127.0.0.1:9333 2>/dev/null || true)
+                BUCKETS=$(echo 's3.bucket.list' | /usr/bin/weed shell -master=127.0.0.1:9333 2>/dev/null || true)
+                {{- range $buckets }}
+                echo "$BUCKETS" | grep -qw "{{ . }}" &&
+                {{- end }}
+                [ "$(exported name)" = "$(sorted "$EXPECTED_NAMES")" ] \
+                  && [ "$(exported accessKey)" = "$(sorted "$EXPECTED_KEYS")" ] \
+                  && echo "$EXPORTED" | grep -q '"accounts": *\[\]' \
+                  && echo "$EXPORTED" | grep -q '"serviceAccounts": *\[\]' \
+                  && echo "$EXPORTED" | grep -q '"policies": *\[\]' \
+                  && echo "$EXPORTED" | grep -q '"groups": *\[\]'
+              do
+                sleep 1
+              done
+              rm -f "$IAM"
+              kill "$BOOTSTRAP_PID"
+              wait "$BOOTSTRAP_PID" || true
+              # A bucket policy can grant unsigned reads that keys do not override, so each start
+              # deletes them. 404 means the bucket had none. The keys go to curl on stdin.
+              no_policy() {
+                STATUS=$(printf 'user = "%s:%s"\n' "$OBJECT_STORAGE_ACCESS_KEY_ID" "$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
+                  | curl -s -o /dev/null -w '%{http_code}' -K - --aws-sigv4 aws:amz:us-east-1:s3 \
+                    -X DELETE "http://127.0.0.1:8333/$1?policy")
+                [ "$STATUS" = 204 ] || [ "$STATUS" = 404 ]
+              }
+              (
+                until
+                  {{- range $buckets }}
+                  no_policy "{{ . }}" &&
+                  {{- end }}
+                  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:8333/{{ index $buckets 0 }}/")" = 403 ]
+                do
+                  sleep 1
+                done
+                touch /tmp/ready
+                echo "SeaweedFS ready, and it refuses unsigned requests"
+              ) &
+              exec /usr/bin/weed server $FLAGS -s3 -s3.port=8333 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.port.lance=0 -s3.autoCreateBucket=false
           ports:
             - name: s3
               containerPort: 8333
-            - name: master
-              containerPort: 9333
           readinessProbe:
             exec:
               command: [test, -f, /tmp/ready]
