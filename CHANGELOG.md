@@ -17,6 +17,9 @@ chart data was generated from.
 - With the bundled SeaweedFS the chart generates the object storage key instead of the public `any`,
   and replaces a stored `any` on upgrade. Every pod that reads the key restarts with this release.
   Under `helm template` or Argo CD, set `objectStorage.accessKeyId` and `secretAccessKey`.
+- A changed object storage or session replay key now rolls SeaweedFS, the PostHog pods and the
+  rasterizer together (`checksum/object-storage`). The chart fails to render when the bundled store
+  has `sessionReplay.storage.secretAccessKey` without `accessKeyId`.
 
 ### Changed
 - Upstream PostHog `91bf421c` (2026-12-09), was `95129769` (2026-12-03). Image digests move; the

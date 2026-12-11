@@ -24,6 +24,8 @@ spec:
     metadata:
       labels:
         {{- include "posthog.selectorLabels" (list . "seaweedfs") | nindent 8 }}
+      annotations:
+        checksum/object-storage: {{ include "posthog.objectStorageChecksum" . }}
     spec:
       {{- include "posthog.imagePullSecrets" . | nindent 6 }}
       automountServiceAccountToken: false
@@ -83,6 +85,11 @@ spec:
                 printf '{"identities":['
                 identity posthog "$OBJECT_STORAGE_ACCESS_KEY_ID" "$OBJECT_STORAGE_SECRET_ACCESS_KEY" '"Admin"'
                 # A separate session replay key only reaches its own bucket.
+                if [ "$SESSION_RECORDING_ACCESS_KEY_ID" = "$OBJECT_STORAGE_ACCESS_KEY_ID" ] \
+                    && [ "$SESSION_RECORDING_SECRET_ACCESS_KEY" != "$OBJECT_STORAGE_SECRET_ACCESS_KEY" ]; then
+                  echo "The session replay key needs its own key ID when its secret differs" >&2
+                  exit 1
+                fi
                 if [ "$SESSION_RECORDING_ACCESS_KEY_ID" != "$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
                   printf ','
                   identity replay "$SESSION_RECORDING_ACCESS_KEY_ID" "$SESSION_RECORDING_SECRET_ACCESS_KEY" \

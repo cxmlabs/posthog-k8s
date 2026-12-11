@@ -466,11 +466,18 @@ usage: include "posthog.podSecurityContext" (list $ $svc)
 {{- toYaml (mergeOverwrite $base $ov) -}}
 {{- end -}}
 
+{{/* Hash of the object storage key inputs. SeaweedFS and its clients read the keys only at start, so a changed key must roll them together. */}}
+{{- define "posthog.objectStorageChecksum" -}}
+{{- $os := .Values.objectStorage -}}{{- $sr := .Values.sessionReplay.storage -}}
+{{- toJson (list $os.accessKeyId $os.secretAccessKey $os.existingSecret $os.accessKeyIdKey $os.secretAccessKeyKey $sr.accessKeyId $sr.secretAccessKey $sr.existingSecret $sr.accessKeyIdKey $sr.secretAccessKeyKey .Values.secrets.keys) | sha256sum | trunc 16 -}}
+{{- end -}}
+
 {{/* Standard pod annotations: checksum of config so pods roll on config changes. */}}
 {{- define "posthog.podAnnotations" -}}
 {{- $ := index . 0 -}}{{- $svc := index . 1 -}}
 checksum/upstream: {{ include "posthog.upstream" $ | sha256sum | trunc 16 }}
 checksum/values: {{ toYaml $.Values.posthog | sha256sum | trunc 16 }}
+checksum/object-storage: {{ include "posthog.objectStorageChecksum" $ }}
 {{- with $.Values.podAnnotations }}
 {{ toYaml . }}
 {{- end }}

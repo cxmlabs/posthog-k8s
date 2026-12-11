@@ -3127,13 +3127,13 @@ routes:
   port: 6738
 - name: objectstorage-object
   paths:
-  - /{$$OBJECT_STORAGE_PUBLIC_BUCKET
+  - /{$$OBJECT_STORAGE_PUBLIC_BUCKET}/*
   service: objectstorage
   port: 19000
   excluded: true
 - name: objectstorage-post-policy
   paths:
-  - /{$$OBJECT_STORAGE_PUBLIC_BUCKET
+  - /{$$OBJECT_STORAGE_PUBLIC_BUCKET}
   service: objectstorage
   port: 19000
   excluded: true

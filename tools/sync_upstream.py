@@ -419,7 +419,7 @@ def parse_caddy_routes(caddyfile: str, respond_ignored: dict | None = None) -> l
     rules.yaml lists it under caddy_respond_ignored."""
     respond_ignored = respond_ignored or {}
     matchers: dict[str, list[str]] = {}
-    for m in re.finditer(r"@([\w-]+)\s*\{([^}]*)\}", caddyfile):
+    for m in re.finditer(r"@([\w-]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", caddyfile):
         paths = re.findall(r"^\s*path\s+(\S+)", m.group(2), flags=re.M)
         if paths:
             matchers[m.group(1)] = paths

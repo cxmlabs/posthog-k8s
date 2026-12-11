@@ -135,6 +135,21 @@ def test_caddy_respond_handle_needs_a_rule():
     assert [r["name"] for r in routes] == ["app"]
 
 
+def test_parse_caddy_routes_keeps_a_placeholder_in_a_path():
+    caddy = """
+    @x {
+        path /{$BUCKET}/*
+    }
+    handle @x {
+        reverse_proxy web:8000
+    }
+    handle {
+        reverse_proxy web:8000
+    }
+    """
+    assert su.parse_caddy_routes(caddy)[0]["paths"] == ["/{$BUCKET}/*"]
+
+
 MINI_BASE = """
 services:
   worker: &worker
