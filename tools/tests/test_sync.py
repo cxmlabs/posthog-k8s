@@ -117,6 +117,24 @@ def test_parse_caddy_routes_extracts_matchers_targets_and_fallback():
     assert names["app"]["fallback"] and names["app"]["service"] == "web"
 
 
+def test_caddy_respond_handle_needs_a_rule():
+    caddy = """
+    @objectstorage {
+        path /posthog/*
+    }
+    handle @objectstorage {
+        respond 403
+    }
+    handle {
+        reverse_proxy web:8000
+    }
+    """
+    with pytest.raises(su.SyncError, match="without reverse_proxy"):
+        su.parse_caddy_routes(caddy)
+    routes = su.parse_caddy_routes(caddy, {"objectstorage": "no storage route in the router"})
+    assert [r["name"] for r in routes] == ["app"]
+
+
 MINI_BASE = """
 services:
   worker: &worker

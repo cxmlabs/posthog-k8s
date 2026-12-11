@@ -1,0 +1,21 @@
+suite: bundled seaweedfs
+templates:
+  - seaweedfs.yaml
+tests:
+  - it: exposes only the S3 port and passes the keys through the environment
+    documentSelector: {path: kind, value: StatefulSet}
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports
+          value: [{name: s3, containerPort: 8333}]
+      - equal:
+          path: spec.template.spec.containers[0].env[0]
+          value:
+            name: OBJECT_STORAGE_ACCESS_KEY_ID
+            valueFrom: {secretKeyRef: {name: RELEASE-NAME-posthog-env, key: OBJECT_STORAGE_ACCESS_KEY_ID}}
+      - matchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: -ip\.bind=127\.0\.0\.1
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[0]
+          pattern: AKIA|secretKey":"[A-Za-z0-9]
